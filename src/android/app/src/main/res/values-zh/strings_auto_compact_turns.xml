@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_section_auto_compact_turns">按轮数自动压缩</string>
+    <string name="appearance_auto_compact_turns_title">达到指定轮数自动压缩</string>
+    <string name="appearance_auto_compact_turns_subtitle">按当前请求中的有效对话及工具轮数计数，每次压缩后重新累计</string>
+    <string name="appearance_auto_compact_turns_limit_title">触发轮数</string>
+    <string name="appearance_auto_compact_turns_limit_value">%1$d 轮</string>
+    <string name="appearance_auto_compact_turns_footer">开启后，当发往模型的有效轮数（含工具调用步数）达到设定值时，将静默压缩历史再继续对话，避免触发上游硬轮数限制（如 100 轮）。原有按 Token 自动压缩兜底继续保留。</string>
+    <string name="appearance_auto_compact_turns_dialog_title">设置自动压缩轮数</string>
+    <string name="appearance_auto_compact_turns_dialog_hint">输入 1–500 之间的整数（100 轮上限建议设为 95）</string>
+    <string name="appearance_auto_compact_turns_dialog_error">请输入 %1$d 到 %2$d 之间的整数</string>
+    <string name="appearance_auto_compact_turns_save">保存</string>
+    <string name="appearance_auto_compact_turns_cancel">取消</string>
+</resources>

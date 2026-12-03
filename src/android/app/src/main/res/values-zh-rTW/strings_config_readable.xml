@@ -241,4 +241,6 @@
     <string name="cfgr_5_minutes_before">提前 5 分鐘</string>
     <string name="cfgr_15_minutes_before">提前 15 分鐘</string>
     <string name="cfgr_whole_wait">整段等待期間</string>
+    <string name="cfgr_auto_compact_by_turns">按輪數自動壓縮</string>
+    <string name="cfgr_auto_compact_turn_limit">自動壓縮輪數閾值</string>
 </resources>

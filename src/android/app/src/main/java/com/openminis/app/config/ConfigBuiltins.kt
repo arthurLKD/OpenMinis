@@ -795,6 +795,48 @@ internal object ConfigBuiltins {
             prefs = appearancePrefs,
             key = com.openminis.app.ui.settings.KEY_FONT_MESSAGE,
         ))
+        r.register(
+            ClosureField(
+                path = "chat.autoCompactByTurns",
+                displayName = "Auto-compact by turns",
+                description = "Automatically compact the conversation silently when outbound rounds (including tool-call iterations) reach chat.autoCompactTurnThreshold. Token-based auto-compaction remains active as a fallback.",
+                valueSchema = ConfigSchema.Bool,
+                risk = ConfigRisk.NORMAL,
+                revertable = true,
+                readable = ConfigReadable(ConfigValueFormatter.Bool()),
+                reader = { ConfigValue.Bool(com.openminis.app.data.AutoCompactPrefs.isTurnCompactEnabled(context.applicationContext)) },
+                writer = { v ->
+                    val b = (v as? ConfigValue.Bool)?.value ?: throw ConfigError.TypeMismatch("bool")
+                    com.openminis.app.data.AutoCompactPrefs.setTurnCompactEnabled(context.applicationContext, b)
+                },
+            )
+        )
+        r.register(
+            ClosureField(
+                path = "chat.autoCompactTurnThreshold",
+                displayName = "Auto-compact turn limit",
+                description = "Round limit (${com.openminis.app.data.AutoCompactPrefs.MIN_TURN_THRESHOLD}..${com.openminis.app.data.AutoCompactPrefs.MAX_TURN_THRESHOLD}, default ${com.openminis.app.data.AutoCompactPrefs.DEFAULT_TURN_THRESHOLD}) at which chat.autoCompactByTurns compacts the session.",
+                valueSchema = ConfigSchema.Int(
+                    min = com.openminis.app.data.AutoCompactPrefs.MIN_TURN_THRESHOLD,
+                    max = com.openminis.app.data.AutoCompactPrefs.MAX_TURN_THRESHOLD,
+                ),
+                risk = ConfigRisk.NORMAL,
+                revertable = true,
+                readable = ConfigReadable(ConfigValueFormatter.Number()),
+                reader = { ConfigValue.Int(com.openminis.app.data.AutoCompactPrefs.turnThreshold(context.applicationContext)) },
+                writer = { v ->
+                    val i = (v as? ConfigValue.Int)?.value ?: throw ConfigError.TypeMismatch("int")
+                    if (i < com.openminis.app.data.AutoCompactPrefs.MIN_TURN_THRESHOLD ||
+                        i > com.openminis.app.data.AutoCompactPrefs.MAX_TURN_THRESHOLD
+                    ) {
+                        throw ConfigError.InvalidValue(
+                            "must be between ${com.openminis.app.data.AutoCompactPrefs.MIN_TURN_THRESHOLD} and ${com.openminis.app.data.AutoCompactPrefs.MAX_TURN_THRESHOLD}",
+                        )
+                    }
+                    com.openminis.app.data.AutoCompactPrefs.setTurnThreshold(context.applicationContext, i)
+                },
+            )
+        )
     }
 
     /** Mirrors iOS `fontScaleField` — exposes the integer scale level

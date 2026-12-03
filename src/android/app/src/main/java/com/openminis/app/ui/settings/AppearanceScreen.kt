@@ -1,7 +1,9 @@
 package com.openminis.app.ui.settings
 
 import com.openminis.app.R
+import com.openminis.app.data.AutoCompactPrefs
 import com.openminis.app.data.repository.AppIconRepository
+import com.openminis.app.ui.components.DialogTextField
 import com.openminis.app.ui.components.MinisTextButton
 
 import android.content.Context
@@ -590,6 +592,107 @@ fun AppearanceScreen(
             )
         }
 
+        // -- Auto Compact by Turns --
+        SettingsSection(
+            header = stringResource(R.string.appearance_section_auto_compact_turns),
+            footer = stringResource(R.string.appearance_auto_compact_turns_footer),
+        ) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.CloseFullscreen,
+                iconColor = tileTeal,
+                title = stringResource(R.string.appearance_auto_compact_turns_title),
+                subtitle = stringResource(R.string.appearance_auto_compact_turns_subtitle),
+                checked = autoCompactByTurns,
+                onCheckedChange = {
+                    autoCompactByTurns = it
+                    AutoCompactPrefs.setTurnCompactEnabled(context, it)
+                },
+                showDivider = autoCompactByTurns,
+            )
+            if (autoCompactByTurns) {
+                SettingsValueRow(
+                    icon = Icons.Outlined.History,
+                    iconColor = tileOrange,
+                    title = stringResource(R.string.appearance_auto_compact_turns_limit_title),
+                    value = stringResource(R.string.appearance_auto_compact_turns_limit_value, autoCompactTurnThreshold),
+                    onClick = { showTurnLimitDialog = true },
+                    showDivider = false,
+                )
+            }
+        }
+
+        if (showTurnLimitDialog) {
+            var draft by remember(showTurnLimitDialog) { mutableStateOf(autoCompactTurnThreshold.toString()) }
+            val parsed = draft.trim().toIntOrNull()
+            val isValid = parsed != null &&
+                parsed in AutoCompactPrefs.MIN_TURN_THRESHOLD..AutoCompactPrefs.MAX_TURN_THRESHOLD
+            AlertDialog(
+                onDismissRequest = { showTurnLimitDialog = false },
+                title = { Text(stringResource(R.string.appearance_auto_compact_turns_dialog_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.appearance_auto_compact_turns_dialog_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            for (preset in listOf(50, 80, 90, 95)) {
+                                FilterChip(
+                                    selected = parsed == preset,
+                                    onClick = { draft = preset.toString() },
+                                    label = { Text(preset.toString()) },
+                                )
+                            }
+                        }
+                        DialogTextField(
+                            value = draft,
+                            onValueChange = { input ->
+                                if (input.length <= 4 && input.all { it.isDigit() }) {
+                                    draft = input
+                                }
+                            },
+                            placeholder = AutoCompactPrefs.DEFAULT_TURN_THRESHOLD.toString(),
+                            isError = draft.isNotEmpty() && !isValid,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                        if (draft.isNotEmpty() && !isValid) {
+                            Text(
+                                stringResource(
+                                    R.string.appearance_auto_compact_turns_dialog_error,
+                                    AutoCompactPrefs.MIN_TURN_THRESHOLD,
+                                    AutoCompactPrefs.MAX_TURN_THRESHOLD,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = isValid,
+                        onClick = {
+                            val value = parsed ?: return@TextButton
+                            autoCompactTurnThreshold = value
+                            AutoCompactPrefs.setTurnThreshold(context, value)
+                            showTurnLimitDialog = false
+                        },
+                    ) {
+                        Text(stringResource(R.string.appearance_auto_compact_turns_save))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showTurnLimitDialog = false }) {
+                        Text(stringResource(R.string.appearance_auto_compact_turns_cancel))
+                    }
+                },
+            )
+        }
+
         // -- Font Size --
         SettingsSection(
             header = stringResource(R.string.appearance_section_font_size),
@@ -896,6 +999,17 @@ private fun FontScaleSliderRow(
         }
     }
     if (showDivider) {
+        val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 14.dp)
+                .height(0.5.dp)
+                .background(dividerColor),
+        )
+    }
+}
+Divider) {
         val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
         androidx.compose.foundation.layout.Box(
             modifier = Modifier

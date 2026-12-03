@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_section_auto_compact_turns">Auto Compact by Turns</string>
+    <string name="appearance_auto_compact_turns_title">Compact after N turns</string>
+    <string name="appearance_auto_compact_turns_subtitle">Count outbound user and tool-call rounds since last compact</string>
+    <string name="appearance_auto_compact_turns_limit_title">Turn limit</string>
+    <string name="appearance_auto_compact_turns_limit_value">%1$d turns</string>
+    <string name="appearance_auto_compact_turns_footer">When enabled, sessions automatically compact silently once outbound conversation reaches this round limit (useful for upstream models with hard turn caps, e.g. 100 rounds). Token-based auto-compaction remains active as a fallback.</string>
+    <string name="appearance_auto_compact_turns_dialog_title">Auto-compact turn limit</string>
+    <string name="appearance_auto_compact_turns_dialog_hint">1–500 rounds (recommended ≤ 95 for 100-round caps)</string>
+    <string name="appearance_auto_compact_turns_dialog_error">Enter an integer between %1$d and %2$d</string>
+    <string name="appearance_auto_compact_turns_save">Save</string>
+    <string name="appearance_auto_compact_turns_cancel">Cancel</string>
+</resources>

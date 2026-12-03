@@ -5484,6 +5484,88 @@ class ChatViewModel(
     }
 
     /**
+     * Check whether there is at least one newly persisted message after the
+     * latest compact marker so invoking [compactAll] will actually advance.
+     */
+    private fun canCompactNewHistoryForRounds(): Boolean {
+        val history = agentHistory
+        if (history.isEmpty()) return false
+        var anchorIdx = history.lastIndex
+        while (anchorIdx >= 0 && history[anchorIdx].dbMessageId.isNullOrEmpty()) anchorIdx -= 1
+        if (anchorIdx < 0) return false
+        val prev = _cachedLatestMarker ?: return true
+        val prevAnchorOrFirstKept: String? = if (prev.version >= 2) {
+            prev.lastCompactedMessageId?.takeIf { it.isNotEmpty() }
+        } else {
+            prev.firstKeptMessageId?.takeIf { it.isNotEmpty() }
+                ?: prev.boundaryMessageId?.takeIf { it.isNotEmpty() }
+        }
+        val prevIdx = prevAnchorOrFirstKept?.let { id ->
+            history.indexOfFirst { it.dbMessageId == id }
+        } ?: -1
+        val effectiveStartIdx = if (prevIdx < 0) 0 else if (prev.version >= 2) prevIdx + 1 else prevIdx
+        return effectiveStartIdx <= anchorIdx
+    }
+
+    private fun shouldAutoCompactByRoundLimit(manualAllowed: Boolean): Boolean {
+        val threshold = com.openminis.app.data.AutoCompactPrefs.effectiveTurnThreshold() ?: return false
+        if (!manualAllowed || !canCompactNewHistoryForRounds()) return false
+        val outbound = effectiveAgentHistoryUncounted()
+        val stats = com.openminis.app.data.TurnCompactionPolicy.countOutboundRounds(
+            outbound = outbound,
+            isRealUserText = RequestContextBuilder::isRealUserText,
+        )
+        if (stats.modelRounds < threshold) return false
+        AppLogger.info(
+            TAG,
+            "[Context] round limit reached (${stats.modelRounds} >= $threshold, " +
+                "user=${stats.realUserTurns}, assistant=${stats.assistantTurns}) — auto-compacting",
+        )
+        return true
+    }
+
+    private suspend fun tryInLoopRoundCompact(
+        compactionsSoFar: Int,
+        manualAllowed: Boolean,
+    ): InLoopContextAction {
+        if (compactionsSoFar >= maxInLoopCompactions || lastInLoopCompactionMadeNoProgress) {
+            return InLoopContextAction.PROCEED
+        }
+        val threshold = com.openminis.app.data.AutoCompactPrefs.effectiveTurnThreshold()
+            ?: return InLoopContextAction.PROCEED
+        if (!manualAllowed || !canCompactNewHistoryForRounds()) return InLoopContextAction.PROCEED
+        val beforeStats = com.openminis.app.data.TurnCompactionPolicy.countOutboundRounds(
+            outbound = effectiveAgentHistoryUncounted(),
+            isRealUserText = RequestContextBuilder::isRealUserText,
+        )
+        if (beforeStats.modelRounds < threshold) return InLoopContextAction.PROCEED
+        AppLogger.info(
+            TAG,
+            "[AutoCompact] mid-loop round compact #${compactionsSoFar + 1}: " +
+                "${beforeStats.modelRounds} >= $threshold " +
+                "(user=${beforeStats.realUserTurns}, assistant=${beforeStats.assistantTurns})",
+        )
+        val ok = awaitCompaction()
+        if (!ok) {
+            lastInLoopCompactionMadeNoProgress = true
+            return InLoopContextAction.PROCEED
+        }
+        trimReplanPending = true
+        replanTrim("after-compact", allowCollapse = true)
+        val afterStats = com.openminis.app.data.TurnCompactionPolicy.countOutboundRounds(
+            outbound = effectiveAgentHistoryUncounted(),
+            isRealUserText = RequestContextBuilder::isRealUserText,
+        )
+        lastInLoopCompactionMadeNoProgress = afterStats.modelRounds >= beforeStats.modelRounds
+        AppLogger.info(
+            TAG,
+            "[AutoCompact] mid-loop round compact result: rounds ${beforeStats.modelRounds} → ${afterStats.modelRounds}" +
+                if (lastInLoopCompactionMadeNoProgress) " (no progress — will not retry)" else "",
+        )
+        return InLoopContextAction.COMPACTED
+    }
+
+    /**
      * Consult [ContextPolicy] before sending. Returns true to proceed. The
      * Android MVP doesn't surface a "Compact before send" dialog (iOS does),
      * so we only warn via [appendSystemInfo] at the `needsCompact` /
@@ -5500,26 +5582,33 @@ class ChatViewModel(
         replanTrim("pre-send", allowCollapse = currentContextPolicy()?.first?.exhaustedOnly == true)
         val m = contextMeasurement()
         val tokens = m.measured
-        if (tokens <= 0) return PreSendContextAction.PROCEED
         // [T-context-window-live-read] Live window (entry re-resolved + group
         // contextLimitTokens folded in) — not the currentModel snapshot.
         // [T-ctx-user-cap] Honour a user-chosen group cap with proportional
         // thresholds; a native window keeps the legacy tier table.
-        val (policy, window) = currentContextPolicy() ?: return PreSendContextAction.PROCEED
+        val policyPair = currentContextPolicy()
+        val roundLimitHit = shouldAutoCompactByRoundLimit(
+            manualAllowed = policyPair?.first?.manualCompactAllowed ?: true,
+        )
+        if (tokens <= 0 || policyPair == null) {
+            return if (roundLimitHit) PreSendContextAction.COMPACT_THEN_SEND else PreSendContextAction.PROCEED
+        }
+        val (policy, window) = policyPair
         val verdict = policy.check(tokens, window)
         logContextDecision("pre-send", m, policy.compactThreshold, window, verdict.name)
         return when (verdict) {
-            ContextPolicy.CheckResult.OK -> PreSendContextAction.PROCEED
+            ContextPolicy.CheckResult.OK ->
+                if (roundLimitHit) PreSendContextAction.COMPACT_THEN_SEND else PreSendContextAction.PROCEED
 
             // Mirrors iOS AIChatViewModel.swift:2224. Previously Android only
             // appended a notice here and sent anyway, which meant the very
             // request that tripped the threshold still went out over-length —
             // the warning arrived alongside the failure it was meant to avoid.
             ContextPolicy.CheckResult.NEEDS_COMPACT -> {
-                if (com.openminis.app.data.AutoCompactPrefs.isEnabled()) {
+                if (com.openminis.app.data.AutoCompactPrefs.isEnabled() || roundLimitHit) {
                     AppLogger.info(
                         TAG,
-                        "[Context] pre-send near capacity ($tokens / $window) — auto-compacting (pref on)",
+                        "[Context] pre-send near capacity ($tokens / $window) — auto-compacting (pref=${com.openminis.app.data.AutoCompactPrefs.isEnabled()}, roundLimitHit=$roundLimitHit)",
                     )
                     PreSendContextAction.COMPACT_THEN_SEND
                 } else {
@@ -5536,11 +5625,15 @@ class ChatViewModel(
             // on offer. Keep the existing advisory-and-proceed behaviour rather
             // than blocking the user out of their own chat.
             ContextPolicy.CheckResult.EXHAUSTED -> {
-                appendSystemInfo(
-                    text = "Context is near the model's limit ($tokens / $window tokens). Start a new chat or /compact to continue reliably.",
-                    iconKind = "compact",
-                )
-                PreSendContextAction.PROCEED
+                if (roundLimitHit) {
+                    PreSendContextAction.COMPACT_THEN_SEND
+                } else {
+                    appendSystemInfo(
+                        text = "Context is near the model's limit ($tokens / $window tokens). Start a new chat or /compact to continue reliably.",
+                        iconKind = "compact",
+                    )
+                    PreSendContextAction.PROCEED
+                }
             }
         }
     }
@@ -19771,11 +19864,17 @@ internal object RequestContextBuilder {
                 if (trim.decided) compaction.recordWarmUpDrop(marker.id, preAnchorPruned.size - trim.kept.size)
                 trim.kept
             }
-            trace?.apply { preAnchorSent = preAnchorPruned.size; warmUpSent = warmUp.size; postAnchorCount = postAnchor.size }
+            val roundBoundedWarmUp = com.openminis.app.data.TurnCompactionPolicy.trimWarmUpForRoundLimit(
+                warmUp = warmUp,
+                postAnchor = postAnchor,
+                maxOutboundRounds = compaction.maxOutboundRounds(),
+                isRealUserText = ::isRealUserText,
+            )
+            trace?.apply { preAnchorSent = preAnchorPruned.size; warmUpSent = roundBoundedWarmUp.size; postAnchorCount = postAnchor.size }
             // Step 2 & 3: copy the lookback window (post-prune, trimmed to fit),
             // then splice in the summary as parts[0] of the first post-anchor user msg.
             val result = mutableListOf<LLMMessage>()
-            result.addAll(warmUp)
+            result.addAll(roundBoundedWarmUp)
 
             // DIAG: explain how the slice was sized using post-prune /
             // post-alignment counts so the log reflects what actually

@@ -109,7 +109,7 @@ jobs:
           # immediately precedes it, and a second task name ends that binding.
           # Listing one task here keeps the filter effective; add
           # `--tests '<pattern>'` again after any further task name.
-          ./gradlew :app:testGithubReleaseUnitTest --tests '*VDisplay*' --stacktrace
+          ./gradlew :app:testGithubReleaseUnitTest --tests '*VDisplay*' --tests '*TurnCompactionPolicyTest*' --tests '*ConfigReadableKeysTest*' --tests '*ChatConfigPrefsBindingTest*' --stacktrace
           python3 ../../scripts/verify_vdisplay_test_results.py app/build/test-results/testGithubReleaseUnitTest
 
       - name: Upload unit test reports

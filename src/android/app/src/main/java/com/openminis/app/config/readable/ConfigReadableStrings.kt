@@ -56,6 +56,8 @@ object ConfigReadableStrings {
         "Applies to" to R.string.cfgr_applies_to,
         "Audio input" to R.string.cfgr_audio_input,
         "Audio output" to R.string.cfgr_audio_output,
+        "Auto-compact by turns" to R.string.cfgr_auto_compact_by_turns,
+        "Auto-compact turn limit" to R.string.cfgr_auto_compact_turn_limit,
         "Auto-focus input after reply" to R.string.cfgr_auto_focus_input_after_reply,
         "Automatic" to R.string.cfgr_automatic,
         "Automatic (system)" to R.string.cfgr_automatic_system,

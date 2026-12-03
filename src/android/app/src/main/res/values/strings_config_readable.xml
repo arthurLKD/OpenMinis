@@ -241,4 +241,6 @@
     <string name="cfgr_5_minutes_before">5 minutes before</string>
     <string name="cfgr_15_minutes_before">15 minutes before</string>
     <string name="cfgr_whole_wait">Whole wait</string>
+    <string name="cfgr_auto_compact_by_turns">Auto-compact by turns</string>
+    <string name="cfgr_auto_compact_turn_limit">Auto-compact turn limit</string>
 </resources>
