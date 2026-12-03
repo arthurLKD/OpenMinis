@@ -19584,6 +19584,7 @@ internal object RequestContextBuilder {
         val cachedWarmUpDrop: (markerId: String) -> Int? = { null },
         val recordWarmUpDrop: (markerId: String, drop: Int) -> Unit = { _, _ -> },
         val warmUpBudget: () -> Int? = { null },
+        val maxOutboundRounds: () -> Int? = { null },
     )
 
     data class Input(
