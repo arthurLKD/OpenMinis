@@ -4990,6 +4990,7 @@ class ChatViewModel(
             cachedWarmUpDrop = { id -> warmUpDropByMarker[id] },
             recordWarmUpDrop = { id, drop -> warmUpDropByMarker[id] = drop },
             warmUpBudget = ::currentWarmUpBudget,
+            maxOutboundRounds = { com.openminis.app.data.AutoCompactPrefs.effectiveTurnThreshold() },
         )
 
     // ---- [T-longctx-persona-reminder-cachebreak] Long-context persona reminder ----
@@ -5785,9 +5786,15 @@ class ChatViewModel(
         }
         val m = contextMeasurement()
         val tokens = m.measured
-        if (tokens <= 0) return InLoopContextAction.PROCEED
+        val policyPair = currentContextPolicy()
+        if (tokens <= 0 || policyPair == null) {
+            return tryInLoopRoundCompact(
+                compactionsSoFar = compactionsSoFar,
+                manualAllowed = policyPair?.first?.manualCompactAllowed ?: true,
+            )
+        }
         // [T-ctx-user-cap] Same resolution as the pre-send check.
-        val (policy, window) = currentContextPolicy() ?: return InLoopContextAction.PROCEED
+        val (policy, window) = policyPair
         val policyVerdict = policy.check(tokens, window)
         // [T-ctx-trim-escalate] The re-plan above could not collapse and won
         // back less than half the room: go to the compaction branch now, where
@@ -5801,7 +5808,11 @@ class ChatViewModel(
         }
         logContextDecision("in-loop", m, policy.compactThreshold, window, verdict.name)
         return when (verdict) {
-            ContextPolicy.CheckResult.OK -> InLoopContextAction.PROCEED
+            ContextPolicy.CheckResult.OK ->
+                tryInLoopRoundCompact(
+                    compactionsSoFar = compactionsSoFar,
+                    manualAllowed = policy.manualCompactAllowed,
+                )
 
             ContextPolicy.CheckResult.NEEDS_COMPACT -> {
                 val canCompact = compactionsSoFar < maxInLoopCompactions && !lastInLoopCompactionMadeNoProgress
