@@ -194,6 +194,8 @@ jobs:
         if: success()
         with:
           tag_name: ${{ github.ref_name == 'feature/vdisplay-support' && 'vdisplay-preview' || 'openui-preview' }}-${{ github.run_number }}
+          # New tags must name the commit whose APK passed these gates.
+          target_commitish: ${{ github.sha }}
           name: "Minis ${{ github.ref_name == 'feature/vdisplay-support' && 'VDisplay' || 'OpenUI' }} Preview (build ${{ github.run_number }})"
           body: |
             ### Minis Preview (arm64-v8a)

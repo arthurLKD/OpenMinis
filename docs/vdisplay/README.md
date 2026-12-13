@@ -88,7 +88,9 @@ Local sandbox doctor currently reports a missing JDK/SDK toolchain. Windows SSH 
 
 ## Floating overlay & multi-display acceptance (current build)
 
-CI evidence (run 27, commit `df0fe47`): keeps package `com.openminis.app.preview.vdisplay` while updating `app_name` to `Minis` across `debug`/`release` (`values` & `values-zh`). 171 focused VDisplay unit tests passed (9 suites, 0 failed/skipped), Release/R8 assembly succeeded, and `aapt dump badging` + `apksigner verify` confirmed `package: name='com.openminis.app.preview.vdisplay'`, `application-label:'Minis'` / `application-label-zh:'Minis'`, non-debuggable, `arm64-v8a`, signer SHA-256 `89f226ab…3f91`, APK SHA-256 `690f53d1…e2af`. Published as `vdisplay-preview-27`.
+Upstream 1.16 integration: `vdisplay-preview-31`, merge commit `eff1f8a`, [CI run 49046006178](https://github.com/arthurLKD/OpenMinis/actions/runs/49046006178). All 256 focused tests passed (172 VDisplay, four OpenUI, 80 upstream regressions; zero failed/skipped). Release/R8, exact historical signing certificate, package/name and arm64-v8a-only checks passed. Downloaded APK SHA-256: `6cc7ac245af0e2f61b1ccec60dc4a56acbe5f9c31660821faa7eba4b4ea3376c`. OpenUI and background display are retained; optional round-count compaction is removed. New-build device smoke testing remains pending. See [UPSTREAM_1_16.md](UPSTREAM_1_16.md) for source/APK version boundaries and the release-tag metadata issue.
+
+Prior CI evidence (run 27, commit `df0fe47`): keeps package `com.openminis.app.preview.vdisplay` while updating `app_name` to `Minis` across `debug`/`release` (`values` & `values-zh`). 171 focused VDisplay unit tests passed (9 suites, 0 failed/skipped), Release/R8 assembly succeeded, and `aapt dump badging` + `apksigner verify` confirmed `package: name='com.openminis.app.preview.vdisplay'`, `application-label:'Minis'` / `application-label-zh:'Minis'`, non-debuggable, `arm64-v8a`, signer SHA-256 `89f226ab…3f91`, APK SHA-256 `690f53d1…e2af`. Published as `vdisplay-preview-27`.
 
 Prior CI & device acceptance (`vdisplay-preview-26`, commit `2440dea`, run 26, SHA-256 `53f84c27…f41d`, Xiaomi 15 Android 17 Display #122):
 
