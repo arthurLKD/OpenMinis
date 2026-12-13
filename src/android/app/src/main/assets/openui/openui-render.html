@@ -2,6 +2,8 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <!-- This renderer is offline: generated UI must never load remote resources. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <link rel="stylesheet" href="openui-styles.css">
   <script src="openui-bundle.min.js"></script>
@@ -66,12 +68,9 @@
     function reportHeight() {
       const container = document.getElementById('root');
       if (!container) return;
-      const height = Math.ceil(Math.max(
-        container.scrollHeight,
-        container.offsetHeight,
-        document.body.scrollHeight,
-        document.documentElement.scrollHeight
-      ));
+      // Measure content, not the viewport: body/document scrollHeight is at
+      // least the WebView height, so using it prevented tall cards shrinking.
+      const height = Math.ceil(Math.max(container.scrollHeight, container.offsetHeight));
       if (height > 0 && Math.abs(height - lastReportedHeight) >= 2) {
         lastReportedHeight = height;
         if (window.AndroidBridge && window.AndroidBridge.onHeightChange) {
@@ -138,7 +137,14 @@
         setTimeout(reportHeight, 600);
       } catch (err) {
         console.error("OpenUI render error:", err);
-        container.innerHTML = '<div class="error-container">OpenUI 渲染解析失败: ' + (err.message || err) + '</div>';
+        if (reactRoot) {
+          reactRoot.unmount();
+          reactRoot = null;
+        }
+        const error = document.createElement('div');
+        error.className = 'error-container';
+        error.textContent = 'OpenUI 渲染解析失败: ' + (err.message || err);
+        container.replaceChildren(error);
         reportHeight();
       }
     }

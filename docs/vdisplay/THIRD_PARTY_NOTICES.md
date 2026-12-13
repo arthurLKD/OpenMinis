@@ -7,7 +7,7 @@ Implementation reference:
 
 Upstream NOTICE:
 
-> Mika  
+> Mika\
 > Copyright 2026 wangzan101
 
 The relevant design areas are Shizuku user-service lifetime, owned virtual displays, display-specific input, ImageReader frame acquisition, focus isolation and per-display wake activity. This attribution does not imply endorsement by the upstream author.

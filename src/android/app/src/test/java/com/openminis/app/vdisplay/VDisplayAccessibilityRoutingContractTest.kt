@@ -1,6 +1,7 @@
 package com.openminis.app.vdisplay
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -76,6 +77,39 @@ class VDisplayAccessibilityRoutingContractTest {
         )
     }
 
+    /**
+     * The upstream one-finger segmented gesture (`gesture drag`, timed
+     * `gesture path`, OpenMinis#582) must go through the same bound builder as
+     * every other gesture: setDisplayId or refuse.
+     *
+     * Two specific regressions are pinned here:
+     *  - the segments path must NOT preflight by building an empty gesture
+     *    (GestureDescription.Builder.build() throws IllegalStateException with
+     *    zero strokes, which would fail every drag), and
+     *  - a refused display must surface as a typed outcome, so a drag aimed at
+     *    the background display is never mistaken for a plain cancellation a
+     *    caller might retry on the physical screen.
+     */
+    @Test
+    fun `segmented gestures are display-bound without an empty-gesture probe`() {
+        assertTrue(service.contains("fun dispatchSegmentsOutcome("))
+        assertTrue(service.contains("private fun canBindGesture(displayId: Int?): Boolean"))
+        assertTrue(service.contains("if (!canBindGesture(displayId)) return refused(displayId)"))
+        assertFalse(
+            "an empty gesture probe throws IllegalStateException and fails every drag",
+            service.contains("buildGesture(emptyList"),
+        )
+        val segmentsBody = body(service, "fun dispatchSegmentsOutcome(", "fun dispatchPinch(")
+        assertTrue("every stroke goes through buildGesture", segmentsBody.contains("buildGesture(listOf(stroke), displayId)"))
+        assertTrue(segmentsBody.contains("errorCode[0] = \"DISPLAY_UNSUPPORTED\""))
+        // Both the drag and the timed path report the typed outcome.
+        assertEquals(
+            "each segmented call site uses the outcome-returning form",
+            2,
+            Regex("""svc\.dispatchSegmentsOutcome\(""").findAll(handler).count(),
+        )
+    }
+
     @Test
     fun `a node id and a display must agree`() {
         assertTrue(service.contains("fun nodeDisplayId(node: AccessibilityNodeInfo?): Int?"))
@@ -90,8 +124,18 @@ class VDisplayAccessibilityRoutingContractTest {
             handler.contains("private fun treeSignature(svc: MinisAccessibilityService, displayId: Int?): Int"),
         )
         assertTrue(handler.contains("treeSignature(svc, displayId)"))
+        // Every caller routes the id through the strict resolver, so the
+        // foreground app is always read from the display the tree came from.
         assertTrue(handler.contains("svc.foregroundPackage(displayId)"))
-        assertTrue(handler.contains("svc.foregroundPackage()"))
+        // The legacy no-argument path is pinned on the SERVICE, not on the
+        // handler: upstream's A11yDisplayTest (FEAT-261111-04) forbids any
+        // `svc.foregroundPackage()` in the handler so that no lookup can
+        // bypass --display, which is strictly stronger than requiring that
+        // literal call here. The behaviour this test guards — "no display
+        // still reads the default display's active window" — is unchanged and
+        // asserted directly on the overload.
+        assertTrue(service.contains("fun foregroundPackage(): Pair<String?, String?>"))
+        assertTrue(service.contains("if (displayId == null) return foregroundPackage()"))
     }
 
     @Test

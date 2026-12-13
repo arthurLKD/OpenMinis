@@ -1,14 +1,14 @@
 # Background virtual display development
 
-Branch: `feature/vdisplay-support`  
-Base: `feature/openui-support` at `408dd50`  
+Branch: `feature/vdisplay-support`\
+Base: `feature/openui-support` at `408dd50`\
 Reference: <https://github.com/wangzan101/Mika>
 
 ## Scope
 
 Add a Shizuku-backed Android virtual display for running and controlling applications without using the physical screen. Preserve the existing OpenUI renderer and Release/R8 preview configuration. This is not a physical-screen mirror, an overlay, or a MediaProjection recording session.
 
-Implementation is in progress. This document does **not** establish successful compilation or device compatibility. Concrete APIs, commands and validation evidence must be filled in after implementation and review.
+The original implementation's build and device evidence is recorded below. Upstream 1.16 integration is documented in [UPSTREAM_1_16.md](UPSTREAM_1_16.md); its validation status must be read separately from historical device acceptance. Preserve the OpenUI renderer and the Shizuku background display; the optional custom round-count compaction is removed in favor of upstream context-budget behavior.
 
 ## Security requirements
 

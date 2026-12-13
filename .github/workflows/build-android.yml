@@ -97,7 +97,7 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Run VDisplay unit tests
+      - name: Run preview integration unit tests
         if: github.ref_name == 'feature/vdisplay-support'
         # A hung test used to wait for the 6h job ceiling. 20 minutes is far
         # above the observed runtime of the focused VDisplay test classes.
@@ -109,7 +109,20 @@ jobs:
           # immediately precedes it, and a second task name ends that binding.
           # Listing one task here keeps the filter effective; add
           # `--tests '<pattern>'` again after any further task name.
-          ./gradlew :app:testGithubReleaseUnitTest --tests '*VDisplay*' --tests '*TurnCompactionPolicyTest*' --tests '*ConfigReadableKeysTest*' --tests '*ChatConfigPrefsBindingTest*' --stacktrace
+          ./gradlew :app:testGithubReleaseUnitTest \
+            --tests '*VDisplay*' \
+            --tests '*OpenUIIntegrationContractTest*' \
+            --tests '*ConfigReadableKeysTest*' \
+            --tests '*ChatConfigPrefsBindingTest*' \
+            --tests '*MarkdownHashLineTerminatesTest*' \
+            --tests '*MarkdownParserRegexHoistTest*' \
+            --tests '*AutoCompactOffAgainTest*' \
+            --tests '*SettingsSplitTest*' \
+            --tests '*OffloadKnownOptionsTest*' \
+            --tests '*A11yDisplayTest*' \
+            --tests '*A11yGestureTest*' \
+            --tests '*PermissionsPageLayoutTest*' \
+            --stacktrace
           python3 ../../scripts/verify_vdisplay_test_results.py app/build/test-results/testGithubReleaseUnitTest
 
       - name: Upload unit test reports
@@ -151,11 +164,14 @@ jobs:
         env:
           APK: ${{ steps.prepare_apk.outputs.apk_path }}
           EXPECTED_PACKAGE: ${{ github.ref_name == 'feature/vdisplay-support' && 'com.openminis.app.preview.vdisplay' || 'com.openminis.app.preview' }}
+          EXPECTED_SIGNER_SHA256: 89f226ab207ea931607a47e173165062a33b045ca3e185133a8abe9c3ac93f91
         run: |
           set -eu
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           test -s "$APK"
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          CERTS=$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK")
+          printf '%s\n' "$CERTS"
+          printf '%s\n' "$CERTS" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER_SHA256"
           BADGING=$("$BUILD_TOOLS/aapt" dump badging "$APK")
           printf '%s\n' "$BADGING" | grep -E "^package: name='$EXPECTED_PACKAGE' "
           printf '%s\n' "$BADGING" | grep -E "^application-label" || true
@@ -182,7 +198,9 @@ jobs:
           body: |
             ### Minis Preview (arm64-v8a)
             - Branch: `${{ github.ref_name }}`; commit: `${{ github.sha }}`.
-            - Release/R8 build with OpenUI retained.
+            - Synced upstream 1.16 source (`91901db`; Android source version 1.16-beta.10/build48).
+            - Release/R8 build with OpenUI and Shizuku background display retained.
+            - Uses upstream context-budget auto-compaction; the optional custom 95-round compaction policy is removed.
             - Package: `${{ github.ref_name == 'feature/vdisplay-support' && 'com.openminis.app.preview.vdisplay' || 'com.openminis.app.preview' }}`; separate from both the official application and OpenUI preview.
             - On `feature/vdisplay-support`: adds a Shizuku-backed virtual display, preview controls and a permission-gated agent CLI.
             - Virtual display compatibility depends on Android version, ROM and target app. Building successfully does not establish device compatibility.

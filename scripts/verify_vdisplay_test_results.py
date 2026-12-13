@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed when focused VDisplay tests are empty, broad or failing."""
+"""Fail closed when required VDisplay/OpenUI preview tests are absent or failing."""
 import argparse
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -12,6 +12,7 @@ def verify(directory: Path) -> int:
         "VDisplayCliParseTest", "VDisplayUnicodeContractTest",
         "VDisplayAccessibilityRoutingContractTest",
         "VDisplayFloatingOverlayMathTest", "VDisplayFloatingOverlayContractTest",
+        "OpenUIIntegrationContractTest",
     }
     seen = set()
     total = 0
@@ -19,12 +20,13 @@ def verify(directory: Path) -> int:
     for path in sorted(directory.glob("TEST-*.xml")):
         suite = ET.parse(path).getroot()
         name = suite.get("name", "")
-        # The results directory can also contain report stubs from other
-        # filters in the same task; they are not part of this contract.
-        if "VDisplay" not in name:
+        # Other filters can leave empty report stubs; only the preview's
+        # required integration suites are part of this non-empty contract.
+        short_name = name.rsplit(".", 1)[-1]
+        if "VDisplay" not in name and short_name not in required:
             continue
         count = int(suite.get("tests", "0"))
-        seen.add(name.rsplit(".", 1)[-1])
+        seen.add(short_name)
         total += count
         failed = int(suite.get("failures", "0")) + int(suite.get("errors", "0"))
         skipped = int(suite.get("skipped", "0"))

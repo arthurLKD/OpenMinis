@@ -2,6 +2,7 @@ package com.openminis.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.graphics.Path
@@ -24,6 +25,16 @@ import java.util.concurrent.TimeUnit
  * MinisAccessibilityService — host-side AccessibilityService backing the
  * `android-a11y-cli` offload command. The user must enable it manually
  * under Settings → Accessibility; we never start it programmatically.
+ *
+ * Two upstream generations meet in this file and both are kept:
+ *  - [T-vdisplay-a11y-display] the explicit per-display routing used to drive
+ *    the background virtual display ("后台屏"): a named display is resolved
+ *    fail-closed and never answered from the physical screen, and every
+ *    gesture carries a typed [GestureOutcome] so "refused" and "cancelled"
+ *    stay distinguishable.
+ *  - [FEAT-261111-04] the display enumeration (`windowsByDisplay`) behind
+ *    `ui displays`, and [FEAT-261119-02] the one-finger multi-segment gesture
+ *    (`dispatchSegments`) behind `gesture drag` / timed `gesture path`.
  */
 class MinisAccessibilityService : AccessibilityService() {
 
@@ -53,19 +64,21 @@ class MinisAccessibilityService : AccessibilityService() {
 
     override fun onCreate() {
         super.onCreate()
-        _instance = this
         AppLogger.info(TAG, "service created")
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Published here, not in onCreate: until now the framework has not
+        // bound us, so window and gesture calls would silently do nothing.
         _instance = this
+        AccessibilityStateMonitor.onConnected()
         // [T-android-a11y-miui-service-failure] Breadcrumb on (re)bind. On OEM
         // ROMs (MIUI etc.) the system kills + rebinds this service repeatedly,
         // surfacing "此服务出现故障"; a connect log lets us correlate a degraded
         // window in stall/diag logs with a kill/rebind. No self-restart logic —
         // remediation is the user whitelisting autostart + battery (see
-        // SystemPermissionsScreen OEM guidance).
+        // Settings > Background & notifications).
         AppLogger.info(TAG, "service connected (manufacturer=${android.os.Build.MANUFACTURER})")
         // [T-android-a11y-force-stop-recovery] Latch that the grant existed, so
         // a later absence can be recognized as a revocation rather than a
@@ -99,9 +112,22 @@ class MinisAccessibilityService : AccessibilityService() {
         AppLogger.info(TAG, "service interrupted")
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        AppLogger.info(TAG, "service unbound")
+        detach()
+        return super.onUnbind(intent)
+    }
+
+    private fun detach() {
+        if (_instance === this) {
+            _instance = null
+            AccessibilityStateMonitor.onDisconnected()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        if (_instance === this) _instance = null
+        detach()
         eventRing.clear()
         nodeRegistry.clear()
         eventListeners.clear()
@@ -117,6 +143,23 @@ class MinisAccessibilityService : AccessibilityService() {
     fun removeEventListener(listener: (RecordedEvent) -> Unit) {
         eventListeners.remove(listener)
     }
+
+    // ── [FEAT-261111-04] display enumeration (`ui displays`) ───────────────
+
+    /** Windows per display, as accessibility reports them; empty below API 30. */
+    fun windowsByDisplay(): Map<Int, List<android.view.accessibility.AccessibilityWindowInfo>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyMap()
+        return try {
+            val all = windowsOnAllDisplays
+            val out = LinkedHashMap<Int, List<android.view.accessibility.AccessibilityWindowInfo>>()
+            for (i in 0 until all.size()) out[all.keyAt(i)] = all.valueAt(i)
+            out
+        } catch (_: Throwable) { emptyMap() }
+    }
+
+    private fun windowsOn(displayId: Int) = windowsByDisplay()[displayId].orEmpty()
+
+    // ── [T-vdisplay-a11y-display] per-display routing (fail-closed) ────────
 
     /**
      * Window list for one display, or the legacy default-display set when
@@ -144,11 +187,18 @@ class MinisAccessibilityService : AccessibilityService() {
             )
             return emptyList()
         }
-        return runCatching {
-            windowsOnAllDisplays?.get(displayId)?.toList() ?: emptyList()
-        }.getOrDefault(emptyList())
+        return windowsOn(displayId)
     }
 
+    /**
+     * Roots of one display, or the legacy default-display set when
+     * [displayId] is null (the upstream `rootNodes(displayId: Int? = null)`
+     * shape, so `rootNodes()` keeps meaning "no --display").
+     *
+     * [T-vdisplay-a11y-display] The active-window fallback is ONLY for the
+     * legacy path: rootInActiveWindow belongs to the physical screen and must
+     * never answer for a named display.
+     */
     fun rootNodes(displayId: Int? = null): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
         try {
@@ -156,9 +206,6 @@ class MinisAccessibilityService : AccessibilityService() {
                 w.root?.let { out.add(it) }
             }
         } catch (_: Throwable) {}
-        // Do NOT fall back to rootInActiveWindow for a named display: it
-        // belongs to the physical screen and would silently answer with the
-        // wrong app. The legacy (null) path keeps its original fallback.
         if (out.isEmpty() && displayId == null) {
             try { rootInActiveWindow?.let { out.add(it) } } catch (_: Throwable) {}
         }
@@ -168,21 +215,19 @@ class MinisAccessibilityService : AccessibilityService() {
     fun windowInfos(displayId: Int? = null): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
         try {
-            if (displayId != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            if (displayId == null) {
+                // Legacy behaviour: no --display means the default display only.
+                for (w in windowsFor(null)) out.add(windowInfoMap(w, Display.DEFAULT_DISPLAY))
+                return out
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 // Fail-closed: a named display on Android 10 has no windows to
                 // report. Listing the default display's windows under the
                 // requested id would hand back the physical screen.
                 AppLogger.warning(TAG, "windowInfos($displayId): per-display windows need Android 11+")
                 return out
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && displayId != null) {
-                for (w in windowsFor(displayId)) {
-                    out.add(windowInfoMap(w, displayId))
-                }
-            } else {
-                // Legacy behaviour: no --display means the default display only.
-                for (w in windowsFor(null)) out.add(windowInfoMap(w, Display.DEFAULT_DISPLAY))
-            }
+            for (w in windowsFor(displayId)) out.add(windowInfoMap(w, displayId))
         } catch (_: Throwable) {}
         return out
     }
@@ -257,12 +302,23 @@ class MinisAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) { null to null }
     }
 
-    /** Top app package on a specific display, without ever consulting the physical screen's active window. */
-    fun foregroundPackage(displayId: Int): Pair<String?, String?> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null to null
-        val roots = rootNodes(displayId)
-        val appRoot = roots.firstOrNull { it.packageName != null } ?: return null to null
-        return appRoot.packageName?.toString() to appRoot.className?.toString()
+    /**
+     * Package / root class of the focused window on [displayId] (else the
+     * active one, else its first application window): that display's
+     * counterpart of rootInActiveWindow, which is default-display only.
+     *
+     * [T-vdisplay-a11y-display] Never consults the physical screen's active
+     * window for a named display: an empty display reports null to null.
+     */
+    fun foregroundPackage(displayId: Int?): Pair<String?, String?> {
+        if (displayId == null) return foregroundPackage()
+        return try {
+            val ws = windowsOn(displayId)
+            val w = ws.firstOrNull { it.isFocused } ?: ws.firstOrNull { it.isActive }
+                ?: ws.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            val r = w?.root
+            (r?.packageName?.toString()) to (r?.className?.toString())
+        } catch (_: Throwable) { null to null }
     }
 
     /**
@@ -316,11 +372,28 @@ class MinisAccessibilityService : AccessibilityService() {
         return builder.build()
     }
 
+    /** The refusal every named-display gesture shares. */
+    private fun refused(displayId: Int?): GestureOutcome = GestureOutcome(
+        false,
+        "DISPLAY_UNSUPPORTED",
+        "cannot target display $displayId on this Android version (needs Android 11+)",
+    )
+
+    /**
+     * [T-vdisplay-a11y-display] Whether a gesture can be bound to [displayId]
+     * at all, without building one. Same rule as [buildGesture]: a named
+     * display below API 30 is refused rather than sent to the default
+     * display. Null (the legacy path) is always supported.
+     */
+    private fun canBindGesture(displayId: Int?): Boolean =
+        displayId == null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
     fun dispatchSimpleGesture(
         path: Path,
         startTime: Long,
         durationMs: Long,
-        timeoutMs: Long = 5000,
+        // [FEAT-261119-02] A fixed 5 s reported a longer gesture as failed while it was still running.
+        timeoutMs: Long = maxOf(5000L, startTime + durationMs + 2000L),
         displayId: Int? = null,
     ): Boolean = dispatchSimpleGestureOutcome(path, startTime, durationMs, timeoutMs, displayId).ok
 
@@ -328,13 +401,11 @@ class MinisAccessibilityService : AccessibilityService() {
         path: Path,
         startTime: Long,
         durationMs: Long,
-        timeoutMs: Long = 5000,
+        timeoutMs: Long = maxOf(5000L, startTime + durationMs + 2000L),
         displayId: Int? = null,
     ): GestureOutcome {
         val stroke = GestureDescription.StrokeDescription(path, startTime, durationMs)
-        val gesture = buildGesture(listOf(stroke), displayId)
-            ?: return GestureOutcome(false, "DISPLAY_UNSUPPORTED",
-                "cannot target display $displayId on this Android version (needs Android 11+)")
+        val gesture = buildGesture(listOf(stroke), displayId) ?: return refused(displayId)
         val done = java.util.concurrent.CountDownLatch(1)
         val ok = booleanArrayOf(false)
         val callback = object : GestureResultCallback() {
@@ -348,6 +419,108 @@ class MinisAccessibilityService : AccessibilityService() {
         }
         if (!ok[0]) {
             return GestureOutcome(false, "GESTURE_FAILED", "dispatchGesture was cancelled")
+        }
+        return GestureOutcome(true)
+    }
+
+    /**
+     * [FEAT-261119-02] One finger through [segments] without lifting
+     * (OpenMinis#582). Each segment is its own stroke: all but the last are
+     * marked to be continued, and the next one is sent from the completion
+     * callback with continueStroke, so the pointer stays down in between and
+     * a hold really is motionless. A single segment is the plain stroke
+     * [dispatchSimpleGesture] sends. Refused / cancelled / timed out are
+     * reported through [GestureOutcome] exactly like the other gestures, so a
+     * drag aimed at the background display can never be reported as a plain
+     * failure that a caller might retry on the physical screen.
+     *
+     * The platform reports a stroke as completed when its last motion event
+     * is sent, and a motionless stroke that will be continued has only its
+     * DOWN: it "completes" at once (seen on a Pixel 6, Android 16 - a
+     * 1500 ms hold returned in a few ms). So the time each segment is owed
+     * is kept here: the next one is sent only after the rest of it passed,
+     * with the finger still down.
+     */
+    internal fun dispatchSegments(
+        segments: List<com.openminis.app.sandbox.offload.A11yGesture.Segment>,
+        displayId: Int? = null,
+    ): Boolean = dispatchSegmentsOutcome(segments, displayId).ok
+
+    internal fun dispatchSegmentsOutcome(
+        segments: List<com.openminis.app.sandbox.offload.A11yGesture.Segment>,
+        displayId: Int? = null,
+    ): GestureOutcome {
+        if (segments.isEmpty()) {
+            return GestureOutcome(false, "INVALID_ARGS", "gesture needs at least one segment")
+        }
+        // [T-vdisplay-a11y-display] Refuse BEFORE posting anything: the check
+        // must not depend on which segment happened to run first, and nothing
+        // may ever reach the default display on a caller's behalf. A pure
+        // predicate, NOT a probe gesture: GestureDescription.Builder.build()
+        // throws IllegalStateException with zero strokes, so a preflight that
+        // built an empty gesture would fail every drag. Each real stroke is
+        // still built through buildGesture below, which calls setDisplayId
+        // or refuses.
+        if (!canBindGesture(displayId)) return refused(displayId)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val ok = booleanArrayOf(false)
+        val errorCode = arrayOfNulls<String>(1)
+        val errorMessage = arrayOfNulls<String>(1)
+        val main = Handler(Looper.getMainLooper())
+        fun send(index: Int, previous: GestureDescription.StrokeDescription?) {
+            try {
+                val segment = segments[index]
+                val first = segment.points.first()
+                val path = Path().apply {
+                    moveTo(first.first, first.second)
+                    // A hold repeats its point: a zero-length path the platform plays as a press in place.
+                    if (segment.points.size == 1) lineTo(first.first, first.second)
+                    for (i in 1 until segment.points.size) lineTo(segment.points[i].first, segment.points[i].second)
+                }
+                val more = index < segments.lastIndex
+                val stroke = previous?.continueStroke(path, 0L, segment.durationMs, more)
+                    ?: GestureDescription.StrokeDescription(path, 0L, segment.durationMs, more)
+                // [T-vdisplay-a11y-display] Same bound builder as every other
+                // gesture: setDisplayId or refuse, never the default display.
+                val gesture = buildGesture(listOf(stroke), displayId) ?: run {
+                    errorCode[0] = "DISPLAY_UNSUPPORTED"
+                    errorMessage[0] = "cannot target display $displayId on this Android version (needs Android 11+)"
+                    done.countDown()
+                    return
+                }
+                val sentAt = android.os.SystemClock.uptimeMillis()
+                val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+                    override fun onCompleted(g: GestureDescription?) {
+                        if (!more) { ok[0] = true; done.countDown(); return }
+                        val owed = segment.durationMs - (android.os.SystemClock.uptimeMillis() - sentAt)
+                        if (owed > 0) main.postDelayed({ send(index + 1, stroke) }, owed) else send(index + 1, stroke)
+                    }
+                    override fun onCancelled(g: GestureDescription?) {
+                        errorCode[0] = "GESTURE_FAILED"
+                        errorMessage[0] = "segment $index was cancelled"
+                        done.countDown()
+                    }
+                }, null)
+                if (!accepted) {
+                    errorCode[0] = "GESTURE_FAILED"
+                    errorMessage[0] = "dispatchGesture refused segment $index"
+                    done.countDown()
+                }
+            } catch (t: Throwable) {
+                AppLogger.warning(TAG, "dispatchSegments: segment $index failed: ${t.message}")
+                errorCode[0] = "GESTURE_FAILED"
+                errorMessage[0] = "segment $index failed: ${t.message}"
+                done.countDown()
+            }
+        }
+        main.post { send(0, null) }
+        val total = com.openminis.app.sandbox.offload.A11yGesture.totalMs(segments)
+        val completed = done.await(total + 2000L + 500L * segments.size, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!completed) {
+            return GestureOutcome(false, "GESTURE_TIMEOUT", "gesture did not finish within ${total + 2000L + 500L * segments.size}ms")
+        }
+        if (!ok[0]) {
+            return GestureOutcome(false, errorCode[0] ?: "GESTURE_FAILED", errorMessage[0] ?: "gesture was cancelled")
         }
         return GestureOutcome(true)
     }
@@ -378,8 +551,7 @@ class MinisAccessibilityService : AccessibilityService() {
                 GestureDescription.StrokeDescription(p1, 0, durationMs),
             ),
             displayId,
-        ) ?: return GestureOutcome(false, "DISPLAY_UNSUPPORTED",
-            "cannot target display $displayId on this Android version (needs Android 11+)")
+        ) ?: return refused(displayId)
         val done = java.util.concurrent.CountDownLatch(1)
         val ok = booleanArrayOf(false)
         Handler(Looper.getMainLooper()).post {
