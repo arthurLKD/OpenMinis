@@ -104,8 +104,10 @@ class BrowserUaHonestyTest {
     // ── Policy: signals that surround the UA ──────────────────────────────
 
     @Test
-    fun `the app-identity header is off for agent tabs`() {
-        assertTrue("X-Requested-With must be suppressed", BrowserUaPolicy.suppressRequestedWithHeader())
+    fun `the app-identity header is reported as not removable`() {
+        // [browser-p06-xrw-honest] WebView M142+ always sends it; the
+        // allow-list API was deleted. The policy must not claim otherwise.
+        assertFalse("no provider can drop it today", BrowserUaPolicy.requestedWithHeaderRemovable())
     }
 
     @Test
@@ -183,16 +185,20 @@ class BrowserUaHonestyTest {
     fun `the androidx webkit calls are feature-gated and cannot crash a tab`() {
         // Both APIs are provider features, not OS-level: a provider may report
         // unsupported, or report support and throw. Nothing may escape.
-        assertTrue(setup.contains("WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)"))
         assertTrue(setup.contains("WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)"))
-        assertTrue(setup.contains("WebSettingsCompat.setRequestedWithHeaderOriginAllowList(webView.settings, emptySet())"))
+        // [browser-p06-xrw-honest] The XRW allow-list API was removed in
+        // WebView M142 and deprecated in androidx.webkit 1.15.0; calling it is
+        // at best a no-op and at worst an UnsupportedOperationException, so
+        // the setup must not call it at all and must report the header as
+        // sent by the engine instead.
+        assertFalse(setup.contains("setRequestedWithHeaderOriginAllowList"))
+        assertFalse(setup.contains("REQUESTED_WITH_HEADER_ALLOW_LIST"))
+        assertTrue(setup.contains("\"x-requested-with:sent-by-webview\""))
         // Every risky call site is inside runCatching.
         val webkitCalls = setup.lines().filter { it.contains("WebSettingsCompat.") && it.contains("(") }
         assertTrue("expected webkit call sites in the setup", webkitCalls.isNotEmpty())
         assertTrue("setup must never throw into the caller",
             setup.contains("runCatching"))
-        // If the header API is missing the tab still works, it just says so.
-        assertTrue(setup.contains("\"x-requested-with:unsupported\""))
     }
 
     @Test

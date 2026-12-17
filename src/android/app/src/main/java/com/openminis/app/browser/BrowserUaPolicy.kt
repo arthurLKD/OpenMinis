@@ -180,18 +180,36 @@ object BrowserUaPolicy {
     }
 
     /**
-     * True when the agent tab must stop sending `X-Requested-With`.
+     * [browser-p06-xrw-honest] `X-Requested-With` cannot be removed on a
+     * modern WebView, and this policy no longer pretends otherwise.
      *
-     * WebView attaches `X-Requested-With: <application package id>` to page
-     * requests, leaking the embedding app's identity to any origin that looks.
-     * No real browser does that, and for an agent tab it is pure noise plus an
-     * app fingerprint, so the origin allow-list is emptied.
+     * [browser-p02-ua-honesty] originally emptied the `WebSettings` origin
+     * allow-list so an agent tab would stop advertising the hosting app's
+     * package id. That was correct when the API was feature-gated, but the
+     * feature no longer exists:
      *
-     * The property lives on `WebSettings`, not on a request, so it survives
-     * navigations and UA switches by itself; it is re-asserted on every UA
-     * (re)apply anyway (see [BrowserSignalSetup.apply]).
+     * - Chromium removed the allow-list implementation in WebView **M142**
+     *   (`4c9bfe9e`, 2025-09) *after cancelling* the deprecation experiment,
+     *   so the header is again sent on every request by the network layer
+     *   (`AwProxyingURLLoaderFactory::SetRequestedWithHeader`, untiled by
+     *   `if (!request.headers.HasHeader(header))`);
+     * - the AndroidX webkit library deprecated the API in **1.15.0** with the same
+     *   wording, so `isFeatureSupported` returning false is the expected,
+     *   correct answer on such providers — not a transient gap.
+     *
+     * Nothing supported replaces it: the header lands in CORS-exempt headers
+     * after `shouldInterceptRequest` runs (so it can neither be observed nor
+     * dropped there), `Profile#addCustomHeader` only overrides its *value*
+     * and turns it into a normal (CORS-relevant) header, and
+     * `HeaderInterceptor` needs WebView M158+. Re-implementing page loading
+     * ourselves to strip one header would lose POST bodies, redirect hops and
+     * the HTTP cache — a bad trade for a fingerprint.
+     *
+     * So the tab reports the truth ([BrowserSignalSetup.Report]) and the
+     * Settings text says the header is sent. Same wording as iOS, which has
+     * no such header at all.
      */
-    fun suppressRequestedWithHeader(): Boolean = true
+    fun requestedWithHeaderRemovable(): Boolean = false
 
     /** Collapse surrounding whitespace; reject empty and header-injecting input. */
     private fun sanitize(ua: String?): String? {

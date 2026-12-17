@@ -37,7 +37,12 @@ object BrowserSignalSetup {
         val uaSource: BrowserUaPolicy.UaSource,
         /** The UA string in force (the engine default for [BrowserUaPolicy.UaSource.ENGINE_DEFAULT]). */
         val userAgent: String?,
-        /** True when `X-Requested-With` is known to be suppressed. */
+        /**
+         * [browser-p06-xrw-honest] `X-Requested-With` is sent by WebView's
+         * network layer and cannot be removed on M142+. Always false today;
+         * kept as a field so the report can say so explicitly instead of
+         * leaving a blank (see BrowserUaPolicy.requestedWithHeaderRemovable).
+         */
         val requestedWithSuppressed: Boolean,
         /** True when UA-CH client hints were re-aligned with the profile. */
         val metadataAligned: Boolean,
@@ -59,7 +64,9 @@ object BrowserSignalSetup {
         /** One line for a tool result / settings subtitle. */
         fun summary(): String = buildString {
             append("UA ").append(uaSource.label)
-            append(", X-Requested-With ").append(if (requestedWithSuppressed) "off" else "on (provider default)")
+            append(", X-Requested-With ").append(
+                if (requestedWithSuppressed) "off" else "on (WebView sends it; cannot be removed on M142+)",
+            )
             append(", UA-CH ").append(if (metadataAligned) "aligned" else "engine default")
         }
     }
@@ -97,27 +104,22 @@ object BrowserSignalSetup {
         }
 
         // ── 2. X-Requested-With ─────────────────────────────────────────────
-        // WebView attaches `X-Requested-With: <app package id>` to page
-        // requests, leaking the embedding app's identity to every origin. No
-        // browser does that. The allow-list is a WebSettings property, so it
-        // survives navigations and UA switches; re-asserting it here means
-        // every UA apply also re-proves it, which is the "persists across UA
-        // switching" guarantee this fix promises.
-        var suppressed = false
-        if (BrowserUaPolicy.suppressRequestedWithHeader()) {
-            suppressed = runCatching {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                    notes += "x-requested-with:unsupported"
-                    Log.i(TAG, "REQUESTED_WITH_HEADER_ALLOW_LIST unsupported; header state is provider-defined")
-                    false
-                } else {
-                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(webView.settings, emptySet())
-                    true
-                }
-            }.onFailure {
-                notes += "x-requested-with:${it.javaClass.simpleName}"
-                Log.w(TAG, "setRequestedWithHeaderOriginAllowList failed: ${it.message}")
-            }.getOrDefault(false)
+        // [browser-p06-xrw-honest] WebView attaches `X-Requested-With:
+        // <app package id>` to every page request in the network layer. The
+        // allow-list that used to suppress it was deleted in WebView M142 and
+        // deprecated in androidx.webkit 1.15.0 (see
+        // BrowserUaPolicy.requestedWithHeaderRemovable), so the only honest
+        // report is "on". Deliberately no call to the deprecated setter: on a
+        // provider that still advertises the feature it is a no-op, and on
+        // one that does not it throws, which would just be noise in a
+        // best-effort configure path.
+        val suppressed = false
+        if (BrowserUaPolicy.requestedWithHeaderRemovable()) {
+            // Kept so a future provider that restores the API has one place
+            // to opt in; today this branch is unreachable by design.
+            notes += "x-requested-with:policy-claims-removable"
+        } else {
+            notes += "x-requested-with:sent-by-webview"
         }
 
         // ── 3. UA-CH client hints ───────────────────────────────────────────
