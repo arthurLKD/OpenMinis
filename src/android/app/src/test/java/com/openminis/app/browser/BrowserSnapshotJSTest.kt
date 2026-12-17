@@ -63,8 +63,10 @@ function createFakeBrowser(opts) {
       hidden: Boolean(spec.hidden),
       isConnected: spec.isConnected !== undefined ? spec.isConnected : true,
       isContentEditable: Boolean(spec.isContentEditable),
-      innerText: spec.innerText !== undefined ? spec.innerText : '',
-      textContent: spec.textContent !== undefined ? spec.textContent : (spec.innerText || ''),
+      // Link names in HTML include text nodes. The fixture uses textNode as
+      // the label shorthand; fall back to it when no innerText was provided.
+      innerText: spec.innerText !== undefined ? spec.innerText : (spec.textNode || ''),
+      textContent: spec.textContent !== undefined ? spec.textContent : (spec.innerText || spec.textNode || ''),
       children: [],
       childNodes: [],
       attrs: Object.assign({}, spec.attrs || {}),
@@ -312,8 +314,13 @@ function createFakeBrowser(opts) {
         assertEquals("viewport_css_px", snap.getString("coordSpace"))
         assertEquals("content", snap.getJSONObject("pageState").getString("status"))
         assertEquals(1, snap.getJSONObject("stats").getInt("crossOriginIframes"))
-
+        // The fake link's label is its text node; browsers expose that as the
+        // accessible name. Assert it explicitly to catch DOM-shape mismatches
+        // in this harness, not just fail later in an unrelated find().
         val items = snap.getJSONArray("interactive")
+        val labels = (0 until items.length()).map { items.getJSONObject(it).optString("name") }
+        assertTrue("expected real link label in $labels", labels.any { it.contains("Docs") })
+        assertTrue("expected shadow button label in $labels", labels.any { it.contains("InsideShadow") })
         val byName = (0 until items.length()).map { items.getJSONObject(it) }
         val pw = byName.first { it.optString("inputType") == "password" }
         assertEquals("[redacted]", pw.getString("value"))
@@ -336,11 +343,14 @@ function createFakeBrowser(opts) {
         val snapChallenge = BrowserSnapshotJS.snapshot("s2")
         val snapBlank = BrowserSnapshotJS.snapshot("s3")
         val snapErr = BrowserSnapshotJS.snapshot("s4")
+        // Deliberately do not set performance/clock in env3: the probe must
+        // still settle honestly (unknown rAF) within the host's deadline.
         val snapProbe = BrowserSnapshotJS.probeScript(50)
 
         val out = runInNode(
             """
             const vm = require('vm');
+            const probeTimer = setTimeout, probeClear = clearTimeout;
             // 1. Article mentioning Cloudflare Turnstile & Access Denied should NOT be blocked
             const ctx1 = vm.createContext(createFakeBrowser({
               title: 'How Turnstile and WAF work',
@@ -358,16 +368,23 @@ function createFakeBrowser(opts) {
             });
             const r2 = JSON.parse(vm.runInContext(${JSONObject.quote(snapChallenge)}, vm.createContext(env2)));
 
-            // 3. Loading / empty unconfirmed page with missing clock/rAF
-            const env3 = createFakeBrowser({ noBody: true, readyState: 'loading', noClock: true, omitHasFocus: true });
-            const r3 = JSON.parse(vm.runInContext(${JSONObject.quote(snapBlank)}, vm.createContext(env3)));
-            const probe3 = JSON.parse(vm.runInContext(${JSONObject.quote(snapProbe)}, vm.createContext(env3)));
-
-            // 4. Error page (404)
+            // 4. Error page (404); work starts after the probe settles.
             const env4 = createFakeBrowser({ title: '404 Not Found', bodyText: '404 Not Found' });
             const r4 = JSON.parse(vm.runInContext(${JSONObject.quote(snapErr)}, vm.createContext(env4)));
 
-            process.stdout.write(JSON.stringify({ r1, r2, r3, r4, probe3 }));
+            (async () => {
+              // 3. Loading / empty unconfirmed page with missing clock/rAF.
+              // A browser provides timer APIs; supply them explicitly to the
+              // VM because vm contexts have no default setTimeout. Keep the
+              // optional performance clock absent and await the real probe
+              // result; the production host resolves the bridge response.
+              const env3 = createFakeBrowser({ noBody: true, readyState: 'loading', noClock: true, omitHasFocus: true });
+              const ctx3 = vm.createContext({ ...env3, setTimeout: probeTimer, clearTimeout: probeClear });
+              const r3 = JSON.parse(vm.runInContext(${JSONObject.quote(snapBlank)}, ctx3));
+              const probe3raw = vm.runInContext(${JSONObject.quote(snapProbe)}, ctx3);
+              const probe3 = (typeof probe3raw === 'string') ? JSON.parse(probe3raw) : JSON.parse(await probe3raw);
+              process.stdout.write(JSON.stringify({ r1, r2, r3, r4, probe3 }));
+            })();
             """.trimIndent(),
         )
         val res = JSONObject(out)
