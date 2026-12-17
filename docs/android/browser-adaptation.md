@@ -23,9 +23,18 @@ embed Lightpanda or promise to pass Cloudflare/other challenges.
   and scripts that do not wait on frames keep the full 30 s budget. See `BrowserJsStallPolicy`.
 - Android WebView's default UA is used for the mobile profile. Desktop mode reuses that engine's
   real version tokens with the desktop platform token and retains `wv`; it does not invent a
-  native Chrome client. UA-CH `mobile` is kept in step. Where supported by the installed WebView
-  provider, the preview app-ID `X-Requested-With` header is suppressed for the agent's browser.
-  Unsupported providers remain functional but may retain the header; this is reported, not faked.
+  native Chrome client. UA-CH `mobile` is kept in step.
+- `X-Requested-With` is **sent by WebView itself and cannot be removed** on a current provider.
+  Chromium deleted the origin allow-list implementation in WebView **M142** (commit `4c9bfe9e`,
+  after cancelling the deprecation experiment), so the network layer injects
+  `X-Requested-With: <package id>` on every request; AndroidX webkit deprecated the API in
+  **1.15.0** with the same wording. The tab therefore reports
+  `X-Requested-With on (WebView sends it; cannot be removed on M142+)` instead of claiming a
+  suppression that no longer happens. Known non-solutions, deliberately not used:
+  `shouldInterceptRequest` (the header is CORS-exempt and lands *after* that callback, so it can be
+  neither observed nor dropped; re-loading pages ourselves would also lose POST bodies, redirect
+  hops and the HTTP cache), `Profile#addCustomHeader` (overrides the *value* only, and turns it into
+  a normal CORS-relevant header), `HeaderInterceptor` (needs WebView M158+).
 - An active agent action may bind its private tab to a permission-free OWN_CONTENT_ONLY
   VirtualDisplay/Presentation/ImageReader (inactive on unsupported ROMs). It is not the separate
   Shizuku background display. Rendering is bounded, suppresses focus/touch into the physical
@@ -71,6 +80,7 @@ Verified on a real device with the release APK (pid/tag `BrowserRenderSurface`, 
   `visual state confirmed … after 0 frame(s)`, rAF measured at 120 fps, `document.visibilityState`
   `visible`, no IME shown (`mInputShown=false`) and focus stays in the app. Release paths were
   observed for capture, grace expiry and viewport change.
-- Still open: `X-Requested-With` remains on this provider (feature unsupported); the header is
-  reported, not hidden.
+- Still open: `X-Requested-With` remains on this provider — and by design on every M142+ provider
+  (see above); the header is reported, not hidden. `httpbin.org/headers` on the device returned
+  `X-Requested-With: com.openminis.app.preview.vdisplay` together with the real WebView UA.
 - Not attempted: Google OAuth in WebView (permanently disallowed); audio/`PLAY_AUDIO` state unchanged.
