@@ -118,6 +118,26 @@ class BrowserXrwValueTest {
     }
 
     @Test
+    fun `the rule is registered before the load, not after it commits`() {
+        // Registering on commit is a race the navigation's own request loses:
+        // on device, the first visit to each new origin shipped the package id
+        // while every later request was already XMLHttpRequest.
+        val nav = manager.substringAfter("private suspend fun navigate(")
+            .substringBefore("// Wait with timeout")
+        val registerAt = nav.indexOf("applyRequestedWithForTarget")
+        val loadAt = nav.indexOf("webView.loadUrl(loadTarget")
+        assertTrue("navigate must register the rule", registerAt > 0)
+        assertTrue("and it must happen before loadUrl", registerAt < loadAt)
+
+        val hook = setup.substringAfter("fun applyRequestedWithForTarget")
+            .substringBefore("fun applyRequestedWithForCurrentPage")
+        assertTrue("scoped to the target origin", hook.contains("originOf(targetUrl)"))
+        assertTrue("and keeps the current document's rule too", hook.contains("originOf(currentUrl)"))
+        assertTrue("never fatal", hook.contains("runCatching"))
+        assertTrue("gated on the provider feature", hook.contains("CUSTOM_REQUEST_HEADERS"))
+    }
+
+    @Test
     fun `the report distinguishes replaced from visible`() {
         assertTrue(setup.contains("requestedWithReplaced"))
         assertTrue("says the id was replaced", setup.contains("app id replaced"))

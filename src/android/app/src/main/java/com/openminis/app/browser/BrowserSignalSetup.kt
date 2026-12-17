@@ -79,14 +79,55 @@ object BrowserSignalSetup {
     }
 
     /**
-     * [browser-p09-xrw-value] Re-apply only the `X-Requested-With` replacement
-     * for the document the tab has just committed to.
+     * [browser-p11-xrw-upfront] Register the `X-Requested-With` replacement for
+     * the origin a navigation is **about to** load.
      *
-     * Custom-header rules are **origins**, and a tab is configured before it
-     * has a document (tab creation, then `loadUrl`). Without this, the first
-     * navigation of every new tab would still ship the app's package id even
-     * though a later UA switch replaced it — which is exactly what a real
-     * device showed.
+     * Custom-header rules apply to requests initiated after the call, so the
+     * rule has to exist before `loadUrl` — not after the load commits. Doing it
+     * on commit left the very first request to every new origin carrying the
+     * app's package id, which is precisely the request that leaks it.
+     *
+     * Registers the target origin **and keeps a rule for the current document's
+     * origin**: a same-origin push that never commits (blocked, cancelled,
+     * sandboxed) must not silently lose the protection the current page had.
+     *
+     * @param currentUrl the document the tab is on right now (may be null).
+     * @param targetUrl the URL about to be loaded.
+     * @return true when at least one rule was registered.
+     */
+    fun applyRequestedWithForTarget(
+        webView: WebView,
+        profile: UserAgentProfile,
+        currentUrl: String?,
+        targetUrl: String?,
+    ): Boolean {
+        val value = BrowserUaPolicy.requestedWithValue(profile, null) ?: return false
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)) return false
+        val origins = listOfNotNull(
+            BrowserUaPolicy.originOf(targetUrl),
+            BrowserUaPolicy.originOf(currentUrl),
+        ).distinct()
+        if (origins.isEmpty()) return false
+        var registered = false
+        for (origin in origins) {
+            val ok = runCatching {
+                WebViewCompat.getProfile(webView).addCustomHeader(
+                    CustomHeader("X-Requested-With", value, setOf(origin)),
+                )
+                true
+            }.onFailure {
+                Log.w(TAG, "addCustomHeader for $origin failed: ${it.message}")
+            }.getOrDefault(false)
+            registered = registered || ok
+        }
+        return registered
+    }
+
+    /**
+     * [browser-p09-xrw-value] Re-register the replacement for the document that
+     * has just committed. Cheap and idempotent: it covers the case where a tab
+     * was created (or reused) with a URL already in place, and keeps the rule
+     * for a document that a `pushState`/redirect landed on.
      *
      * Deliberately does not touch the UA string or UA-CH: those are correct
      * already and re-writing them on every commit would make the tab flicker

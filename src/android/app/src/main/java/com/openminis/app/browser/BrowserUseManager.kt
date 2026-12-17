@@ -1349,6 +1349,17 @@ class BrowserUseManager(
             // [FIX-261122-ANDROID-FETCH] A minis:// page is loaded from its
             // synthetic https origin so its fetch()/XHR work.
             val loadTarget = MinisWebOrigin.toWeb(normalized) ?: normalized
+            // [browser-p11-xrw-upfront] Register the X-Requested-With rule for
+            // the TARGET origin before the load starts. Registering on commit
+            // is too late for the navigation's own request — the first visit to
+            // any new origin shipped the package id and only subsequent
+            // requests came out as XMLHttpRequest (observed on device).
+            BrowserSignalSetup.applyRequestedWithForTarget(
+                webView,
+                currentProfile,
+                webView.url,
+                loadTarget,
+            )
             if (plan.bypassCache) {
                 webView.loadUrl(loadTarget, BrowserNavigateCacheRule.noCacheRequestHeaders)
             } else {
