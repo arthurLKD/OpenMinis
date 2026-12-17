@@ -738,8 +738,9 @@
     <string name="browser_takeover_pending">Pausing after this step…</string>
     <string name="browser_settings_done">Done</string>
     <string name="browser_settings_user_agent">User Agent</string>
-    <string name="browser_settings_ua_mobile_chrome">Mobile Chrome (Android)</string>
-    <string name="browser_settings_ua_desktop_chrome">Desktop Chrome (Linux)</string>
+    <!-- [T-browser-p02-ua-honesty] Named for what they really are: the mobile slot sends the installed WebView's own UA, the desktop slot sends an explicit desktop mode of that same engine. The old "Mobile Chrome (Android)" / "Desktop Chrome (Linux)" labels implied a native Chrome build, which this tab never is. -->
+    <string name="browser_settings_ua_mobile_chrome">Android WebView (this device)</string>
+    <string name="browser_settings_ua_desktop_chrome">Desktop mode (same engine)</string>
     <string name="browser_settings_ua_custom">Custom</string>
     <string name="browser_settings_custom_ua_label">Custom User-Agent string</string>
     <string name="browser_settings_apply">Apply</string>

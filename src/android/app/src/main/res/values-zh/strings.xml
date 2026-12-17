@@ -671,8 +671,8 @@
     <string name="browser_takeover_pending">完成这一步后暂停…</string>
     <string name="browser_settings_done">完成</string>
     <string name="browser_settings_user_agent">用户代理</string>
-    <string name="browser_settings_ua_mobile_chrome">移动 Chrome (Android)</string>
-    <string name="browser_settings_ua_desktop_chrome">桌面 Chrome (Linux)</string>
+    <string name="browser_settings_ua_mobile_chrome">Android WebView（本机）</string>
+    <string name="browser_settings_ua_desktop_chrome">桌面模式（同内核）</string>
     <string name="browser_settings_ua_custom">自定义</string>
     <string name="browser_settings_custom_ua_label">自定义 User-Agent 字符串</string>
     <string name="browser_settings_apply">应用</string>

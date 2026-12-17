@@ -1,0 +1,197 @@
+package com.openminis.app.browser
+
+import android.util.Log
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
+import java.util.WeakHashMap
+
+/**
+ * [T-browser-p02-ua-honesty] The Android half of the agent-tab honesty fix:
+ * applies [BrowserUaPolicy]'s decisions to a real WebView, and switches off the
+ * two engine behaviours that make an embedded WebView announce itself as
+ * something other than what it is.
+ *
+ * Everything here is best-effort and non-fatal by construction: every
+ * androidx.webkit call sits behind a `WebViewFeature.isFeatureSupported` check
+ * AND inside `runCatching`, because the feature list depends on the installed
+ * WebView provider, not on the OS version, and a provider that reports support
+ * and then throws (or requires a newer provider) must never take a browser tab
+ * down. Each skipped step is recorded in the returned [Report] rather than
+ * hidden — the point of the fix is that the caller can see what the tab really
+ * is.
+ *
+ * Kept out of [BrowserUseManager] so the policy decisions stay JVM-testable
+ * (BrowserUaHonestyTest) and this stays the only file that touches
+ * androidx.webkit.
+ */
+object BrowserSignalSetup {
+
+    private const val TAG = "BrowserSignal"
+
+    /** What [apply] did, per concern, so callers can report honestly. */
+    data class Report(
+        /** Which UA the tab is sending now. */
+        val uaSource: BrowserUaPolicy.UaSource,
+        /** The UA string in force (the engine default for [BrowserUaPolicy.UaSource.ENGINE_DEFAULT]). */
+        val userAgent: String?,
+        /** True when `X-Requested-With` is known to be suppressed. */
+        val requestedWithSuppressed: Boolean,
+        /** True when UA-CH client hints were re-aligned with the profile. */
+        val metadataAligned: Boolean,
+        /** Machine-readable reasons for anything that could not be applied. */
+        val notes: List<String> = emptyList(),
+    ) {
+        /** One line for a tool result / settings subtitle. */
+        fun summary(): String = buildString {
+            append("UA ").append(uaSource.label)
+            append(", X-Requested-With ").append(if (requestedWithSuppressed) "off" else "on (provider default)")
+            append(", UA-CH ").append(if (metadataAligned) "aligned" else "engine default")
+        }
+    }
+
+    /**
+     * The engine's untouched default UA for this device, or null when the
+     * provider could not be reached. Read from the static API rather than
+     * `settings.userAgentString`, so it keeps returning the true default after
+     * this tab has overridden it.
+     */
+    fun engineDefaultUa(webView: WebView): String? = runCatching {
+        WebSettings.getDefaultUserAgent(webView.context)
+    }.onFailure {
+        Log.w(TAG, "getDefaultUserAgent failed: ${it.javaClass.simpleName}")
+    }.getOrNull()
+
+    /**
+     * Apply UA + `X-Requested-With` + UA-CH for [profile]. Called from
+     * [BrowserUseManager.configureWebView] (tab creation — pool tab,
+     * window.open tab, rebuild alike) and from every `set_user_agent` /
+     * Browser-Settings UA apply, so a UA switch can never leave the signal
+     * layer half-configured.
+     */
+    fun apply(webView: WebView, profile: UserAgentProfile, customUa: String? = null): Report {
+        val engineUa = engineDefaultUa(webView)
+        val plan = BrowserUaPolicy.plan(profile, customUa, engineUa)
+        val notes = mutableListOf<String>()
+
+        // ── 1. UA string ────────────────────────────────────────────────────
+        runCatching {
+            webView.settings.userAgentString = plan.ua
+        }.onFailure {
+            notes += "ua:${it.javaClass.simpleName}"
+            Log.w(TAG, "setUserAgentString failed: ${it.message}")
+        }
+
+        // ── 2. X-Requested-With ─────────────────────────────────────────────
+        // WebView attaches `X-Requested-With: <app package id>` to page
+        // requests, leaking the embedding app's identity to every origin. No
+        // browser does that. The allow-list is a WebSettings property, so it
+        // survives navigations and UA switches; re-asserting it here means
+        // every UA apply also re-proves it, which is the "persists across UA
+        // switching" guarantee this fix promises.
+        var suppressed = false
+        if (BrowserUaPolicy.suppressRequestedWithHeader()) {
+            suppressed = runCatching {
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                    notes += "x-requested-with:unsupported"
+                    Log.i(TAG, "REQUESTED_WITH_HEADER_ALLOW_LIST unsupported; header state is provider-defined")
+                    false
+                } else {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(webView.settings, emptySet())
+                    true
+                }
+            }.onFailure {
+                notes += "x-requested-with:${it.javaClass.simpleName}"
+                Log.w(TAG, "setRequestedWithHeaderOriginAllowList failed: ${it.message}")
+            }.getOrDefault(false)
+        }
+
+        // ── 3. UA-CH client hints ───────────────────────────────────────────
+        // Only the `mobile` flag is ever touched (see
+        // BrowserUaPolicy.metadataMobileFlag): brand list, platform, version,
+        // architecture, model and bitness stay whatever the engine reports
+        // about this real device. Nothing is fabricated.
+        //
+        // `null` means "keep the engine's own value" — and when a previous desktop
+        // apply corrected it, that means putting the engine value BACK.
+        // Otherwise a desktop→mobile switch would leave the tab sending a
+        // mobile UA next to `mobile=false`, i.e. the exact contradiction this
+        // fix exists to remove. The decision itself is pure
+        // (BrowserUaPolicy.metadataPlan) and unit-tested on the JVM.
+        var aligned = runCatching { applyMetadata(webView.settings, profile) }
+            .onFailure {
+                notes += "ua-ch:${it.javaClass.simpleName}"
+                Log.w(TAG, "UA-CH apply failed: ${it.message}")
+            }
+            .getOrDefault(false)
+        if (!aligned) notes += "ua-ch:unsupported"
+
+        val report = Report(
+            uaSource = plan.source,
+            userAgent = plan.ua ?: engineUa,
+            requestedWithSuppressed = suppressed,
+            metadataAligned = aligned,
+            notes = notes,
+        )
+        Log.i(TAG, "apply profile=${profile.value} profileSource=${plan.source.label} notes=$notes")
+        return report
+    }
+
+    /**
+     * The engine's own metadata, remembered per WebSettings so a desktop→mobile
+     * switch can restore the real values instead of leaving the `mobile=false`
+     * correction behind. Weak keys: a destroyed tab's settings are collectable.
+     */
+    private val originalMetadata = WeakHashMap<WebSettings, UserAgentMetadata>()
+
+    private fun applyMetadata(settings: WebSettings, profile: UserAgentProfile): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return false
+        val engine = originalMetadata[settings]
+            ?: runCatching { WebSettingsCompat.getUserAgentMetadata(settings) }.getOrNull()
+                ?.also { originalMetadata[settings] = it }
+            ?: return false
+        val currentlyMobile = engineMetadataMobileNow(settings)
+        val plan = BrowserUaPolicy.metadataPlan(
+            profile,
+            engineMobile = engine.isMobile,
+            // "A correction is in force" == the live flag differs from the
+            // engine's captured one. If the live value cannot be read, assume
+            // a correction may be in force: restoring the engine object is
+            // idempotent, and leaving a stale `mobile=false` behind would not
+            // be.
+            previouslyForced = currentlyMobile?.let { it != engine.isMobile } ?: true,
+        )
+        return when {
+            plan.restore -> {
+                // Put the captured engine object back verbatim, so every other
+                // hint (brands, platform, model, bitness) is the engine's own
+                // values again and not a copy carrying our edit.
+                runCatching { WebSettingsCompat.setUserAgentMetadata(settings, engine) }
+                true
+            }
+            plan.write -> {
+                WebSettingsCompat.setUserAgentMetadata(
+                    settings,
+                    UserAgentMetadata.Builder(engine).setMobile(plan.mobile).build(),
+                )
+                true
+            }
+            else -> true
+        }
+    }
+
+    /**
+     * The `mobile` flag currently in force. Equal to the captured engine value
+     * unless a previous apply wrote a correction — which is exactly the
+     * `previouslyForced` signal [BrowserUaPolicy.metadataPlan] needs.
+     */
+    private fun engineMetadataMobileNow(settings: WebSettings): Boolean? = runCatching {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) null
+        else WebSettingsCompat.getUserAgentMetadata(settings)?.isMobile
+    }.getOrNull()
+
+    /** Test seam: drop [originalMetadata] so a JVM test cannot leak state. */
+    fun clearMetadataCacheForTest() = originalMetadata.clear()
+}

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openminis.app.R
 import com.openminis.app.browser.BrowserTabPool
+import com.openminis.app.browser.BrowserUaPolicy
 import com.openminis.app.browser.UserAgentProfile
 import com.openminis.app.logging.AppLogger
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,13 @@ fun BrowserSettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("browser_prefs", android.content.Context.MODE_PRIVATE) }
+    // [T-browser-p02-ua-honesty] The UA subtitles must show what the tab will
+    // really send, not a hardcoded string. The mobile slot is the installed
+    // WebView's own UA (real device + real engine version) and the desktop
+    // slot is derived from it, so this is read once from the engine here.
+    val engineDefaultUA = remember {
+        runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }.getOrNull()
+    }
 
     var selectedProfile by remember {
         mutableStateOf(
@@ -185,7 +193,7 @@ fun BrowserSettingsSheet(
                     UserAgentProfile.DESKTOP_CHROME -> R.string.browser_settings_ua_desktop_chrome
                     UserAgentProfile.CUSTOM -> R.string.browser_settings_ua_custom
                 })
-                val uaSubtitle = displayUA(profile, customUA, notSetPlaceholder)
+                val uaSubtitle = displayUA(profile, customUA, notSetPlaceholder, engineDefaultUA)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -486,14 +494,23 @@ fun BrowserSettingsSheet(
  *  height has been entered yet. */
 private enum class ViewportMode { DEFAULT, CUSTOM }
 
-/** UA list subtitle: full UA string in monospace, or "Not set" when the
- *  Custom slot is empty. Mirrors the iOS sheet which shows the full UA below
- *  each radio so the user can verify exactly what's being sent. */
-private fun displayUA(profile: UserAgentProfile, customUA: String, notSetPlaceholder: String): String =
-    when (profile) {
-        UserAgentProfile.CUSTOM -> customUA.ifBlank { notSetPlaceholder }
-        else -> profile.userAgentString.orEmpty()
-    }
+/** UA list subtitle: the exact UA string the tab will send, or "Not set" when
+ *  the Custom slot is empty. Mirrors the iOS sheet which shows the full UA below
+ *  each radio so the user can verify exactly what's being sent — but here the
+ *  strings are derived from the installed engine ([engineUA]) instead of being
+ *  hardcoded, so what the user reads is what the tab really sends.
+ *  [T-browser-p02-ua-honesty] */
+private fun displayUA(
+    profile: UserAgentProfile,
+    customUA: String,
+    notSetPlaceholder: String,
+    engineUA: String?,
+): String = when (profile) {
+    UserAgentProfile.CUSTOM -> customUA.ifBlank { notSetPlaceholder }
+    else -> BrowserUaPolicy.plan(profile, customUA, engineUA).ua
+        ?: engineUA
+        ?: notSetPlaceholder
+}
 
 // ── Viewport ──────────────────────────────────────────────────────────────
 

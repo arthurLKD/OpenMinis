@@ -79,7 +79,7 @@ object BrowserUseTool {
 
         properties.put("user_agent", JSONObject().apply {
             put("type", "string")
-            put("description", "set_user_agent: profile for the target tab only (not saved; other tabs and the Browser Settings default are unchanged). Aliases: desktop, mobile.")
+            put("description", "set_user_agent: profile for the target tab only (not saved; other tabs and the Browser Settings default are unchanged). Aliases: desktop, mobile. mobile_chrome = the device's real WebView UA, desktop_chrome = that same engine in desktop mode.")
             put("enum", JSONArray(listOf("desktop_chrome", "mobile_chrome")))
         })
 

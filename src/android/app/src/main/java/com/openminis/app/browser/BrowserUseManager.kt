@@ -134,9 +134,16 @@ class BrowserUseManager(
                 // not gestures; the headless media script (see
                 // HeadlessMediaScript) covers a tab nobody is looking at.
                 mediaPlaybackRequiresUserGesture = true
-                val ua = customUA ?: profile.userAgentString
-                if (ua != null) userAgentString = ua
             }
+            // [T-browser-p02-ua-honesty] No hardcoded UA any more. The tab
+            // sends the installed WebView's own default (real device, real
+            // engine version) unless the Desktop profile asks for the
+            // explicit desktop derivation; X-Requested-With is emptied and
+            // UA-CH's `mobile` flag is kept in step. See BrowserUaPolicy.
+            // Lives outside the `settings.apply {}` block because it also
+            // touches WebSettingsCompat + androidx.webkit feature checks, and
+            // it is the same call every UA switch re-runs.
+            BrowserSignalSetup.apply(webView, profile, customUA)
             // T-android-webview-v3-port: enable first- + third-party cookies.
             // WebView ships with third-party cookies disabled by default; that
             // breaks hCaptcha / Turnstile / reCAPTCHA flows where the
@@ -1703,11 +1710,12 @@ class BrowserUseManager(
     /** Set user agent from UI settings (public, non-result). */
     fun setUserAgent(profile: UserAgentProfile, customUA: String? = null) {
         currentProfile = profile
-        val ua = if (profile == UserAgentProfile.CUSTOM && !customUA.isNullOrEmpty()) customUA
-            else profile.userAgentString
-        if (ua != null) {
-            webView.settings.userAgentString = ua
-        }
+        // [T-browser-p02-ua-honesty] Same single entry point as tab creation:
+        // UA string + X-Requested-With + UA-CH move together, so switching UA
+        // in Browser Settings can never leave the tab half-reconfigured (a
+        // desktop UA still advertising mobile=true, or a stale app-id
+        // header). Non-fatal: BrowserSignalSetup swallows provider gaps.
+        BrowserSignalSetup.apply(webView, profile, customUA)
         applyViewport()
         if (_currentURL.value.isNotEmpty()) {
             webView.reload()
@@ -1782,26 +1790,31 @@ class BrowserUseManager(
         }
         val newProfile = profile
         currentProfile = newProfile
-        val ua = newProfile.userAgentString
         // Every WebView method must be called on the main thread, but the
         // offload handler's `runBlocking { ... execute(...) }` dispatches on
         // a worker. `applyViewport(...)` measures/layouts the detached
         // WebView; settings / reload likewise. Hop to main so we don't
         // crash with "A WebView method was called on thread 'worker-N'".
-        withContext(Dispatchers.Main) {
-            if (ua != null) {
-                webView.settings.userAgentString = ua
-            }
-            val (vw, vh) = viewportOverride() ?: newProfile.viewportSize
-            applyViewport(vw, vh)
-            val oldUrl = _currentURL.value
-            if (oldUrl.isNotEmpty()) {
-                webView.reload()
+        val signal = withContext(Dispatchers.Main) {
+            // [T-browser-p02-ua-honesty] The UA string alone is not the whole
+            // signal: this call moves the UA, empties the X-Requested-With
+            // allow-list and keeps UA-CH's mobile flag in step in ONE place,
+            // so a switch can't leave the tab contradicting itself. It
+            // returns what actually happened (the androidx.webkit pieces are
+            // feature-gated and never fatal), which the result text reports.
+            BrowserSignalSetup.apply(webView, newProfile, null).also {
+                val (vw, vh) = viewportOverride() ?: newProfile.viewportSize
+                applyViewport(vw, vh)
+                val oldUrl = _currentURL.value
+                if (oldUrl.isNotEmpty()) {
+                    webView.reload()
+                }
             }
         }
         val vp = viewportOverride() ?: newProfile.viewportSize
         return BrowserActionResult(
-            text = "Switched this tab to ${newProfile.value} (${vp.first}x${vp.second}). Other tabs and the default " +
+            text = "Switched this tab to ${newProfile.value} (${vp.first}x${vp.second}). " +
+                "${signal.summary()}. Other tabs and the default " +
                 "in Browser Settings are unchanged; a tab opened or rebuilt later uses the default.",
         )
     }
