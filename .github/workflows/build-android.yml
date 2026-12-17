@@ -112,6 +112,17 @@ jobs:
           ./gradlew :app:testGithubReleaseUnitTest \
             --tests '*VDisplay*' \
             --tests '*OpenUIIntegrationContractTest*' \
+            --tests '*BrowserSnapshotTest*' \
+            --tests '*BrowserSnapshotJSTest*' \
+            --tests '*BrowserUaHonestyTest*' \
+            --tests '*BrowserUserAgentPerTabTest*' \
+            --tests '*BrowserSurfacePolicyTest*' \
+            --tests '*BrowserWebViewLeaseTest*' \
+            --tests '*HeadlessSurfaceWiringTest*' \
+            --tests '*HeadlessGpuCaptureWiringTest*' \
+            --tests '*BrowserJSErrorDetailTest*' \
+            --tests '*BrowserSetViewportSerialTest*' \
+            --tests '*MinisResourceCacheRulesTest*' \
             --tests '*ConfigReadableKeysTest*' \
             --tests '*ChatConfigPrefsBindingTest*' \
             --tests '*MarkdownHashLineTerminatesTest*' \
