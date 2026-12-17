@@ -25,7 +25,10 @@ enum class BrowserAction(val value: String) {
     GET_COOKIES("get_cookies"),
     SET_COOKIES("set_cookies"),
     SCROLL_AND_COLLECT("scroll_and_collect"),
-    WAIT_FOR_DOM_STABLE("wait_for_dom_stable");
+    WAIT_FOR_DOM_STABLE("wait_for_dom_stable"),
+    SNAPSHOT("snapshot"),
+    CLICK_REF("click_ref"),
+    TYPE_REF("type_ref");
 
     /**
      * [T-browser-readaction-follow-tab-and-yolo-android] True when this action
@@ -42,7 +45,7 @@ enum class BrowserAction(val value: String) {
 
         /** Actions that visually change the page and warrant an auto-snapshot. */
         val visualChangeActions: Set<BrowserAction> = setOf(
-            NAVIGATE, CLICK, SCROLL, HOVER, TYPE
+            NAVIGATE, CLICK, CLICK_REF, SCROLL, HOVER, TYPE, TYPE_REF
         )
 
         /**

@@ -172,7 +172,7 @@ internal object OffloadKnownOptions {
                 "amount", "cookies", "cookies-file", "cookies_file", "coordinate-x",
                 "coordinate-y", "coordinate_x", "coordinate_y", "direction", "height",
                 "item-selector", "item_selector", "json", "keywords", "max-depth", "max_depth",
-                "script", "scroll-count", "scroll_count", "selector", "tab-id", "tab_id", "text",
+                "ref", "script", "scroll-count", "scroll_count", "selector", "tab-id", "tab_id", "text",
                 "timeout", "ua", "url", "user-agent", "user_agent", "width", "x", "y",
             ),
             flags = setOf(

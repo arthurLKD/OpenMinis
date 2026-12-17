@@ -10,6 +10,8 @@ data class BrowserActionInput(
     val action: BrowserAction,
     val url: String? = null,
     val selector: String? = null,
+    /** Snapshot element ref returned by `snapshot` (for click_ref / type_ref). */
+    val ref: String? = null,
     val text: String? = null,
     val coordinateX: Int? = null,
     val coordinateY: Int? = null,
@@ -63,6 +65,7 @@ data class BrowserActionInput(
                     action = action,
                     url = obj.optString("url").ifEmpty { null },
                     selector = obj.optString("selector").ifEmpty { null },
+                    ref = optStringOrNull(obj, "ref"),
                     text = obj.optString("text").ifEmpty { null },
                     coordinateX = if (obj.has("coordinate_x")) obj.optInt("coordinate_x") else null,
                     coordinateY = if (obj.has("coordinate_y")) obj.optInt("coordinate_y") else null,
@@ -100,6 +103,9 @@ data class BrowserActionInput(
          * emits the string form) isn't silently dropped to empty. Returns null
          * when absent / unparseable / empty.
          */
+        private fun optStringOrNull(obj: JSONObject, key: String): String? =
+            if (obj.has(key) && !obj.isNull(key)) obj.optString(key).trim().ifEmpty { null } else null
+
         private fun parseCookies(obj: JSONObject): List<Map<String, Any?>>? {
             val arr: JSONArray? = obj.optJSONArray("cookies")
                 ?: obj.optString("cookies").takeIf { it.isNotBlank() }

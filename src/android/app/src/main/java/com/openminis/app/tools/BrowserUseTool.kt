@@ -12,7 +12,7 @@ object BrowserUseTool {
 
     const val NAME = "browser_use"
 
-    val description = """Control web browser with up to 3 tabs. Actions: navigate to URL, take screenshot, click elements, type text, get page text, scroll, get page info, execute JavaScript, find elements by selector, hover, get readable content, set user agent, get page backbone (DOM structure), fetch resource, manage tabs (new_tab, close_tab, list_tabs).""".trimIndent()
+    val description = """Control web browser with up to 3 tabs. Actions: navigate to URL, take screenshot, read bounded page snapshot with stable refs and page status (snapshot), click/type by snapshot ref (click_ref, type_ref) or CSS selector (click, type), get page text, scroll, get page info, execute JavaScript, find elements by selector, hover, get readable content, set user agent, get page backbone (DOM structure), fetch resource, manage tabs (new_tab, close_tab, list_tabs).""".trimIndent()
 
     /**
      * Build the JSON tool definition for the Anthropic / OpenAI / Gemini API.
@@ -43,7 +43,12 @@ object BrowserUseTool {
 
         properties.put("selector", JSONObject().apply {
             put("type", "string")
-            put("description", "CSS selector for element interaction (click/type/hover/find_elements/get_text/scroll)")
+            put("description", "CSS selector for element interaction (click/type/hover/find_elements/get_text/scroll) or optional current-document root scoping for snapshot")
+        })
+
+        properties.put("ref", JSONObject().apply {
+            put("type", "string")
+            put("description", "Element ref returned by snapshot (for click_ref and type_ref; invalid across tabs or after navigation)")
         })
 
         properties.put("text", JSONObject().apply {
@@ -79,13 +84,13 @@ object BrowserUseTool {
 
         properties.put("user_agent", JSONObject().apply {
             put("type", "string")
-            put("description", "set_user_agent: profile for the target tab only (not saved; other tabs and the Browser Settings default are unchanged). Aliases: desktop, mobile. mobile_chrome = the device's real WebView UA, desktop_chrome = that same engine in desktop mode.")
+            put("description", "set_user_agent: profile for the target tab only (not saved; other tabs and the Browser Settings default are unchanged). Aliases: desktop, mobile.")
             put("enum", JSONArray(listOf("desktop_chrome", "mobile_chrome")))
         })
 
         properties.put("max_depth", JSONObject().apply {
             put("type", "integer")
-            put("description", "Maximum DOM tree depth for get_backbone (default 5)")
+            put("description", "Maximum DOM tree depth for get_backbone (default 5) or snapshot (default 6, max 12)")
         })
 
         properties.put("tab_id", JSONObject().apply {

@@ -342,6 +342,39 @@ class BrowserUseManager(
     /** Deferred used by executeJS to receive results from async scripts via JS bridge. */
     private var asyncJsDeferred: CompletableDeferred<String>? = null
 
+    /** Per-tab ownership token and generation for snapshot element references. */
+    private val managerToken: Long = SnapshotRefRegistry.nextManagerToken()
+    @Volatile
+    private var navigationGeneration: Long = 0L
+    @Volatile
+    private var activeSnapshot: SnapshotRefRegistry.ActiveSnapshot? = null
+
+    private var snapshotInFlight = false
+    private var snapshotPageUrl: String? = null
+
+    private fun notePageStarted(url: String?) {
+        navigationGeneration++
+        activeSnapshot = null
+        snapshotPageUrl = url
+    }
+
+
+    /**
+     * onPageFinished fires for subframes too. A subframe belonging to the same
+     * page must not drop the document's snapshot refs. A top-level completion
+     * with no prior onPageStarted is still treated as a new document.
+     */
+    private fun notePageFinished(url: String?, isForMainFrame: Boolean) {
+        val top = (isForMainFrame || url == null) && !snapshotInFlight
+        if (!top) return
+        val missingStart = snapshotPageUrl == null || snapshotPageUrl != url
+        if (missingStart) {
+            navigationGeneration++
+            snapshotPageUrl = null
+        }
+        activeSnapshot = null
+    }
+
     /** JavaScript interface for async script result callbacks. */
     private val jsBridge = object {
         @JavascriptInterface
@@ -620,14 +653,25 @@ class BrowserUseManager(
                     )
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                notePageStarted(url)
+            }
+
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 // [FIX-261114-23] The new page has content: from here a slow
                 // load is slow sub-resources, not a navigation going nowhere.
                 navigationCommitted = true
+                // Match a top-level completion whose onPageStarted was missed
+                // by the client (preloaded/restored pages). A subframe has no
+                // business invalidating the top document's element refs.
+                if (!snapshotInFlight && snapshotPageUrl == null) notePageFinished(url, isForMainFrame = true)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 navigationCommitted = true
+                // Frames share a WebView callback; only the root URL that
+                // started this load may finish the top-level navigation.
+                notePageFinished(url, isForMainFrame = snapshotPageUrl != null && snapshotPageUrl == url)
                 injectMediaScriptLate(view)
                 _isLoading.value = false
                 // [FIX-261122-ANDROID-FETCH] A synthetic origin is shown as
@@ -1014,7 +1058,9 @@ class BrowserUseManager(
             BrowserAction.NAVIGATE -> navigate(input.url, input.hardReload)
             BrowserAction.SCREENSHOT -> return screenshot(fullPage = input.fullPage)
             BrowserAction.CLICK -> click(input.selector, input.coordinateX, input.coordinateY)
+            BrowserAction.CLICK_REF -> clickRef(input.ref)
             BrowserAction.TYPE -> type(input.selector, input.text)
+            BrowserAction.TYPE_REF -> typeRef(input.ref, input.text)
             BrowserAction.GET_TEXT -> return getText(input.selector)
             BrowserAction.SCROLL -> scroll(input.selector, input.direction, input.amount)
             BrowserAction.GET_PAGE_INFO -> return getPageInfo()
@@ -1026,6 +1072,7 @@ class BrowserUseManager(
             BrowserAction.SET_VIEWPORT ->
                 return BrowserActionResult.error("set_viewport must be routed through BrowserTabPool")
             BrowserAction.GET_BACKBONE -> return getBackbone(input.maxDepth)
+            BrowserAction.SNAPSHOT -> return snapshot(input.selector, input.maxDepth)
             BrowserAction.FETCH -> return fetch(input.url)
             BrowserAction.GET_COOKIES -> return getCookies(input.keywords, input.fuzzy)
             BrowserAction.SET_COOKIES -> return setCookies(input.cookies)
@@ -1085,6 +1132,8 @@ class BrowserUseManager(
         var timeoutOutcome: BrowserNavigationTimeoutRule.Outcome? = null
 
         withContext(Dispatchers.Main) {
+            activeSnapshot = null
+            snapshotPageUrl = null
             // A wait still open belongs to a navigation this one replaces:
             // end it rather than leave it for its own timer.
             navigationDeferred?.complete(Unit)
@@ -1530,6 +1579,45 @@ class BrowserUseManager(
         return evaluateAndReturn(BrowserUseJS.type(selector, text))
     }
 
+    // -- Click / Type by Snapshot Ref --
+
+    private suspend fun clickRef(ref: String?): BrowserActionResult {
+        val currentUrl = withContext(Dispatchers.Main) { webView.url }
+        val valid = when (val v = SnapshotRefRegistry.validateRef(
+            actionName = "click_ref",
+            ref = ref,
+            managerToken = managerToken,
+            active = activeSnapshot,
+            currentNavGen = navigationGeneration,
+            currentUrl = currentUrl,
+        )) {
+            is SnapshotRefRegistry.RefValidation.Invalid -> return BrowserActionResult.error(v.message)
+            is SnapshotRefRegistry.RefValidation.Valid -> v
+        }
+        return evaluateAndReturn(
+            BrowserSnapshotJS.clickRef(valid.ref, valid.snapshotId, valid.expectedUrl),
+        )
+    }
+
+    private suspend fun typeRef(ref: String?, text: String?): BrowserActionResult {
+        if (text == null) return BrowserActionResult.error("type_ref requires 'text'")
+        val currentUrl = withContext(Dispatchers.Main) { webView.url }
+        val valid = when (val v = SnapshotRefRegistry.validateRef(
+            actionName = "type_ref",
+            ref = ref,
+            managerToken = managerToken,
+            active = activeSnapshot,
+            currentNavGen = navigationGeneration,
+            currentUrl = currentUrl,
+        )) {
+            is SnapshotRefRegistry.RefValidation.Invalid -> return BrowserActionResult.error(v.message)
+            is SnapshotRefRegistry.RefValidation.Valid -> v
+        }
+        return evaluateAndReturn(
+            BrowserSnapshotJS.typeRef(valid.ref, text, valid.snapshotId, valid.expectedUrl),
+        )
+    }
+
     // -- Get Text --
 
     private suspend fun getText(selector: String?): BrowserActionResult {
@@ -1643,6 +1731,80 @@ class BrowserUseManager(
     private suspend fun getBackbone(maxDepth: Int?): BrowserActionResult {
         val depth = maxDepth ?: 5
         return evaluateActionScript(BrowserUseJS.getBackbone(depth)) { BrowserActionResult(text = formatBackboneResult(it)) }
+    }
+
+    // -- Snapshot (Phase A) --
+
+    private suspend fun snapshot(selector: String?, maxDepth: Int?): BrowserActionResult {
+        val probeJson = try {
+            snapshotInFlight = true
+            probeLifecycleReadOnly()
+        } finally {
+            snapshotInFlight = false
+        }
+        val snapId = SnapshotRefRegistry.issueSnapshotId(managerToken)
+        val snapNavGen = navigationGeneration
+        val nativeUrl = withContext(Dispatchers.Main) { webView.url }
+        return evaluateActionScript(
+            BrowserSnapshotJS.snapshot(
+                snapshotId = snapId,
+                selector = selector,
+                maxDepth = maxDepth,
+                probeJson = probeJson,
+            ),
+            timeoutMs = BrowserSnapshotConfig.NATIVE_PROBE_DEADLINE_MS + BrowserActionGuard.JS_EVAL_TIMEOUT_MS,
+        ) { json ->
+            val capturedUrl = nativeUrl ?: json.optString("url", "").ifEmpty { null }
+            // A navigation can overtake the probe: never resurrect old refs or
+            // advertise a snapshot sampled against a different document.
+            if (!json.has("error") && snapNavGen == navigationGeneration) {
+                activeSnapshot = SnapshotRefRegistry.ActiveSnapshot(
+                    id = snapId,
+                    managerToken = managerToken,
+                    navGen = snapNavGen,
+                    url = capturedUrl,
+                )
+            }
+            BrowserActionResult(text = BrowserSnapshotFormatter.format(json))
+        }
+    }
+
+    /**
+     * Bounded read-only rAF / visibility probe. Degrades cleanly to `null`
+     * (reported as `unknown`) if the renderer does not answer within
+     * [BrowserSnapshotConfig.NATIVE_PROBE_DEADLINE_MS].
+     */
+    private suspend fun probeLifecycleReadOnly(): String? {
+        if (isRendererDead) return null
+        return try {
+            val deferred = CompletableDeferred<String>()
+            asyncJsDeferred = deferred
+            val wrapped = """
+                (async function(){
+                    try {
+                        var __v__ = await (${BrowserSnapshotJS.probeScript()});
+                        __minis__.resolve(typeof __v__ === 'string' ? __v__ : JSON.stringify(__v__));
+                    } catch (e) {
+                        __minis__.resolve('');
+                    }
+                })();
+            """.trimIndent()
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript(wrapped) { value ->
+                    if (BrowserJSResult.decode(value) == null && !deferred.isCompleted) {
+                        deferred.complete("")
+                    }
+                }
+            }
+            val raw = withTimeoutOrNull(BrowserSnapshotConfig.NATIVE_PROBE_DEADLINE_MS) {
+                deferred.await()
+            }
+            asyncJsDeferred = null
+            raw?.takeIf { it.startsWith("{") }
+        } catch (_: Exception) {
+            asyncJsDeferred = null
+            null
+        }
     }
 
     // -- Fetch --
@@ -1989,10 +2151,11 @@ class BrowserUseManager(
      */
     private suspend fun evaluateActionScript(
         js: String,
+        timeoutMs: Long = BrowserActionGuard.JS_EVAL_TIMEOUT_MS,
         onJson: (JSONObject) -> BrowserActionResult,
     ): BrowserActionResult {
         val decoded = try {
-            evaluateJavascriptValue(js)
+            evaluateJavascriptValue(js, timeoutMs)
         } catch (e: Exception) {
             return BrowserActionResult.error("JavaScript error: ${e.message}")
         }

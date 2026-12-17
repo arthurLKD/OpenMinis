@@ -179,6 +179,7 @@ class BrowserUseOffloadHandler(private val app: MinisApp) : NativeOffloadHandler
         val obj = JSONObject().put("action", action)
         args.get("url")?.let { obj.put("url", it) }
         args.get("selector")?.let { obj.put("selector", it) }
+        args.get("ref")?.let { obj.put("ref", it) }
         args.get("text")?.let { obj.put("text", it) }
         args.getInt("coordinate-x", "coordinate_x", "x")?.let { obj.put("coordinate_x", it) }
         args.getInt("coordinate-y", "coordinate_y", "y")?.let { obj.put("coordinate_y", it) }
@@ -410,11 +411,15 @@ class BrowserUseOffloadHandler(private val app: MinisApp) : NativeOffloadHandler
         val sel = input.optString("selector", "").takeIf { it.isNotBlank() }
         val txt = input.optString("text", "").takeIf { it.isNotBlank() }
         val dir = input.optString("direction", "").takeIf { it.isNotBlank() }
+        val ref = input.optString("ref", "").takeIf { it.isNotBlank() }
         return when (action) {
             "navigate"           -> "browser: navigate ${url ?: ""}".trim()
             "screenshot"         -> "browser: screenshot"
+            "snapshot"           -> "browser: snapshot ${sel ?: ""}".trim()
             "click"              -> "browser: click ${sel ?: ""}".trim()
+            "click_ref"          -> "browser: click ref ${ref ?: ""}".trim()
             "type"               -> "browser: type"
+            "type_ref"           -> "browser: type ref ${ref ?: ""}".trim()
             "scroll"             -> "browser: scroll${dir?.let { " $it" } ?: ""}"
             "scroll_and_collect" -> "browser: scroll & collect"
             "get_text"           -> "browser: read text"
@@ -475,9 +480,12 @@ ACTIONS:
   find_elements   --selector <css>
   hover           --selector <css>
   get_readable
-  set_user_agent  --user-agent mobile_chrome|desktop_chrome   (this tab only; aliases mobile, desktop; mobile = real WebView UA)
+  set_user_agent  --user-agent mobile_chrome|desktop_chrome   (this tab only; aliases mobile, desktop)
   set_viewport    --width <n> --height <n> | --reset
   get_backbone    [--max-depth <n>]
+  snapshot        [--selector <css>] [--max-depth <n>]
+  click_ref       --ref <id>
+  type_ref        --ref <id> --text <text>
   fetch           --url <url>
   new_tab         [--url <url>]
   close_tab       [--tab-id <n>]
@@ -524,6 +532,9 @@ OUTPUT:
 EXAMPLES:
   minis-browser-use navigate --url https://example.com
   minis-browser-use screenshot
+  minis-browser-use snapshot
+  minis-browser-use click_ref --ref s1-e1
+  minis-browser-use type_ref --ref s1-e2 --text 'hello'
   minis-browser-use click --selector '.btn-primary'
   minis-browser-use type --selector 'input[name=q]' --text 'hello'
   minis-browser-use execute_js --script 'return document.title'

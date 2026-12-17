@@ -146,7 +146,8 @@ object AgentTools {
             "The browser supports both web URLs and minis:// resource URLs. Use minis:// URLs to preview session files (e.g. navigate to minis://workspace/index.html). " +
             "Sub-resources (JS, CSS, images, fonts) referenced via minis:// absolute paths or relative paths within HTML pages resolve correctly. " +
             "Use navigate to open URLs, screenshot to see the page (returns an image), " +
-            "click/type to interact with elements, get_text/get_readable to extract content, " +
+            "snapshot to get a bounded read-only semantic tree, stable element refs (e.g. s1-e1), viewport CSS-px bounds, visibility/rAF state, and bot-challenge assessment (without full-page base64), " +
+            "click_ref/type_ref to act on a ref from the current tab's latest snapshot (or click/type with CSS selector), get_text/get_readable to extract content, " +
             "scroll to navigate long pages, scroll_and_collect to scroll through infinite-scroll/virtual-rendered pages (like Twitter/X timelines) and accumulate unique content items across scroll positions in a single call, " +
             "find_elements to discover interactive elements, " +
             "get_page_info for page metadata, get_backbone to get a structural overview of the page DOM as a simplified tree, " +
@@ -162,15 +163,16 @@ object AgentTools {
             "action" to AgentToolParam("string", "The browser action to perform",
                 enumValues = BrowserAction.allValues),
             "url" to AgentToolParam("string", "URL to navigate to (for navigate action) or resource to download (for fetch action)"),
-            "selector" to AgentToolParam("string", "CSS selector for targeting elements (click, type, get_text, scroll, hover, find_elements). For scroll: specify a scrollable container to scroll (e.g. 'div.timeline'); if omitted, auto-detects the best scrollable element."),
-            "text" to AgentToolParam("string", "Text to type (for type action)"),
+            "selector" to AgentToolParam("string", "CSS selector for targeting elements (click, type, get_text, scroll, hover, find_elements), or optional current-document root scoping for snapshot. For scroll: specify a scrollable container to scroll (e.g. 'div.timeline'); if omitted, auto-detects the best scrollable element."),
+            "ref" to AgentToolParam("string", "Snapshot element ref (e.g. 's1-e1') returned by snapshot for click_ref and type_ref. Scoped to the current tab and invalidated on navigation or a newer snapshot."),
+            "text" to AgentToolParam("string", "Text to type (for type and type_ref actions)"),
             "coordinate_x" to AgentToolParam("integer", "X coordinate for click (alternative to selector)"),
             "coordinate_y" to AgentToolParam("integer", "Y coordinate for click (alternative to selector)"),
             "direction" to AgentToolParam("string", "Scroll direction", enumValues = listOf("up", "down")),
             "amount" to AgentToolParam("integer", "Scroll amount in pixels (default: 500)"),
             "script" to AgentToolParam("string", "JavaScript code to execute (for execute_js action). The script runs inside an async function wrapper — `await` and top-level `return` are both supported (e.g. `var r = await fetch(url); return await r.json()`)."),
             "user_agent" to AgentToolParam("string", "User agent profile to switch to", enumValues = listOf("desktop_chrome", "mobile_chrome")),
-            "max_depth" to AgentToolParam("integer", "Maximum tree depth for get_backbone (default: 5)"),
+            "max_depth" to AgentToolParam("integer", "Maximum tree depth for get_backbone (default: 5) or snapshot (default: 6, max: 12)"),
             "scroll_count" to AgentToolParam("integer", "Number of scroll steps for scroll_and_collect (default: 10, max: 20). Each step scrolls by 'amount' pixels and waits for new content."),
             "item_selector" to AgentToolParam("string", "CSS selector for individual content items in scroll_and_collect (e.g. 'article', '[data-testid=\"tweet\"]'). If omitted, auto-detects repeated elements."),
             "tab_id" to AgentToolParam("integer", "Target tab ID (optional, defaults to your most recently used tab). Use list_tabs to see the tabs you may use; ids you did not receive from list_tabs/new_tab are rejected."),
@@ -194,7 +196,7 @@ object AgentTools {
             "hard_reload" to AgentToolParam("boolean", "For navigate: clear the browser's memory and disk cache first and load the page and all its CSS/JS/images fresh, bypassing every cache (cookies and site storage are kept). minis:// pages and re-navigating to the current URL already skip the cache; use this when an http(s) page still looks stale."),
         ),
         required = listOf("tool_title", "action"),
-        propertyOrdering = listOf("tool_title", "action", "tab_id", "url", "selector", "text", "coordinate_x", "coordinate_y", "direction", "amount", "scroll_count", "item_selector", "script", "user_agent", "max_depth", "keywords", "fuzzy", "cookies", "timeout", "viewport_width", "viewport_height", "reset", "full_page", "hard_reload"),
+        propertyOrdering = listOf("tool_title", "action", "tab_id", "url", "selector", "ref", "text", "coordinate_x", "coordinate_y", "direction", "amount", "scroll_count", "item_selector", "script", "user_agent", "max_depth", "keywords", "fuzzy", "cookies", "timeout", "viewport_width", "viewport_height", "reset", "full_page", "hard_reload"),
     )
 
     // Aligned with iOS AIChatViewModel.swift:5059-5067
