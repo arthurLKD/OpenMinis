@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * [T-android-browser-release-all-semantics] `releaseAllTabs()` promised to
@@ -33,6 +36,11 @@ import org.junit.Test
  * a Context and real WebViews, so — as with BrowserTabOwnershipTest — the
  * decision is modelled here and the wiring is pinned as source facts.
  */
+// [browser-p07] Robolectric: these bodies call android.util.Log / framework
+// stubs, which a bare JVM cannot resolve (UnsatisfiedLinkError). SDK pinned
+// like the other preview tests so Robolectric never downloads an old runtime.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class BrowserReleaseAllSemanticsTest {
 
     // ── The two teardown scopes ────────────────────────────────────────────

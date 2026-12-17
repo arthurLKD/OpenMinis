@@ -4,6 +4,9 @@ import java.io.File
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * [T-android-browser-screenshot-scroll-offset] Screenshots must show the part
@@ -30,6 +33,11 @@ import org.junit.Test
  * of the contract that a future edit could silently undo. The behavioural
  * proof is the on-device measurement recorded above and in the commit.
  */
+// [browser-p07] Robolectric: these bodies call android.util.Log / framework
+// stubs, which a bare JVM cannot resolve (UnsatisfiedLinkError). SDK pinned
+// like the other preview tests so Robolectric never downloads an old runtime.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class BrowserScreenshotScrollOffsetTest {
 
     private val src: String by lazy {

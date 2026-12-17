@@ -6,6 +6,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.util.Date
 
 /**
@@ -21,6 +24,11 @@ import java.util.Date
  * the peak was 2 x 6 = 12 WebViews with nothing in the process able to see the
  * total.
  */
+// [browser-p07] Robolectric: these bodies call android.util.Log / framework
+// stubs, which a bare JVM cannot resolve (UnsatisfiedLinkError). SDK pinned
+// like the other preview tests so Robolectric never downloads an old runtime.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class BrowserTabPoolRegistryTest {
 
     /** Records what the registry asked of it; creates no Android objects. */
