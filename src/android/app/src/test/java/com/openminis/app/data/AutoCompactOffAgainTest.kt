@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 /**
  * [PAR-261111-04] Auto-compact can be switched off again, and /memory says
@@ -23,6 +24,9 @@ import org.robolectric.RuntimeEnvironment
  *    stops GLOBAL.md / the memory prompt and drops the memory tools.
  */
 @RunWith(RobolectricTestRunner::class)
+// targetSdk is 35. Without a pinned SDK Robolectric falls back to an older
+// runtime and tries to fetch its external android-all artifact at test time.
+@Config(sdk = [35])
 class AutoCompactOffAgainTest {
 
     private val res = File("src/main/res")
