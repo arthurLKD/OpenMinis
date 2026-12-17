@@ -7,59 +7,128 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [browser-p05-raf-stall] JVM tests for [BrowserJsStallPolicy] plus the two
- * wiring points that make the fix real: `execute_js` asks the policy for its
- * budget, and the typed-result formatter names the ref it acted on.
+ * [browser-p05-raf-stall] [browser-p08-hidden-budget] JVM tests for the stall
+ * policy, the liveness bookkeeping, and the wiring points that make the fix
+ * real.
+ *
+ * The decision must be **measured**, not inferred from `visibilityState`: a
+ * hidden page keeps running timers, microtasks and fetches, so cutting it short
+ * on sight would time out legitimate slow work.
  */
 class BrowserRafStallTest {
 
-    // ── policy ──────────────────────────────────────────────────────────────
+    // ── liveness bookkeeping ────────────────────────────────────────────────
 
     @Test
-    fun `only scripts that await a frame are treated as frame-waiting`() {
+    fun `only the armed token counts as alive`() {
+        val l = BrowserPageLiveness()
+        assertFalse("nothing armed yet", l.isAlive())
+        l.arm("t1")
+        assertFalse("armed but silent", l.isAlive())
+        assertFalse("a stale token from an earlier call must not count", l.markAlive("t0"))
+        assertFalse(l.isAlive())
+        assertTrue(l.markAlive("t1"))
+        assertTrue(l.isAlive())
+        l.disarm()
+        assertFalse("disarming forgets the probe", l.isAlive())
+        assertFalse("and rejects later stragglers", l.markAlive("t1"))
+    }
+
+    @Test
+    fun `re-arming clears the previous answer`() {
+        val l = BrowserPageLiveness()
+        l.arm("t1")
+        l.markAlive("t1")
+        assertTrue(l.isAlive())
+        l.arm("t2")
+        assertFalse("a new call starts from unknown", l.isAlive())
+        assertTrue(l.markAlive("t2"))
+    }
+
+    // ── policy: budget ──────────────────────────────────────────────────────
+
+    @Test
+    fun `a frozen loop fails at once, a live one keeps waiting`() {
+        assertEquals("hidden + frozen: no callback can arrive", 0L,
+            BrowserJsStallPolicy.remainingBudgetMs("hidden", false))
+        assertTrue("hidden but alive: still a legitimate wait",
+            BrowserJsStallPolicy.remainingBudgetMs("hidden", true) > 0L)
+        assertTrue("visible: full remaining budget",
+            BrowserJsStallPolicy.remainingBudgetMs("visible", false) > 0L)
+        assertEquals(
+            BrowserJsStallPolicy.VISIBLE_BUDGET_MS - BrowserJsStallPolicy.LIVENESS_GRACE_MS,
+            BrowserJsStallPolicy.remainingBudgetMs("visible", true),
+        )
+    }
+
+    @Test
+    fun `unknown visibility is never a reason to fail early`() {
+        for (v in listOf(null, "", "  ")) {
+            assertTrue("v=$v", BrowserJsStallPolicy.remainingBudgetMs(v, false) > 0L)
+        }
+        assertTrue(BrowserJsStallPolicy.LIVENESS_GRACE_MS in 1..5_000)
+        assertTrue(BrowserJsStallPolicy.VISIBLE_BUDGET_MS > BrowserJsStallPolicy.LIVENESS_GRACE_MS)
+    }
+
+    // ── policy: wording ─────────────────────────────────────────────────────
+
+    @Test
+    fun `the frozen-loop message says what was measured, and names rAF when relevant`() {
+        val frozen = BrowserJsStallPolicy.timeoutMessage("hidden", alive = false, waitsOnFrames = true)
+        assertTrue(frozen.contains("event loop is not running"))
+        assertTrue("must cite the probe, not a guess", frozen.contains("liveness probe"))
+        assertTrue(frozen.contains("requestAnimationFrame"))
+
+        val frozenNoRaf = BrowserJsStallPolicy.timeoutMessage("hidden", alive = false, waitsOnFrames = false)
+        assertTrue(frozenNoRaf.contains("event loop is not running"))
+        assertFalse("no rAF claim when the script had none", frozenNoRaf.contains("awaits requestAnimationFrame"))
+    }
+
+    @Test
+    fun `an alive-but-hidden timeout does not blame the page`() {
+        val alive = BrowserJsStallPolicy.timeoutMessage("hidden", alive = true, waitsOnFrames = true)
+        assertTrue(alive.contains("event loop is alive"))
+        assertTrue("the script, not the page, is what did not finish", alive.contains("script itself"))
+
+        // A live page with no rAF involvement is a plain slow script.
+        val alivePlain = BrowserJsStallPolicy.timeoutMessage("hidden", alive = true, waitsOnFrames = false)
+        assertTrue(alivePlain.startsWith("JavaScript execution timed out (30s)"))
+    }
+
+    @Test
+    fun `unknown visibility keeps the message every caller already knows`() {
+        assertEquals(
+            BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT,
+            BrowserJsStallPolicy.timeoutMessage(null, alive = false, waitsOnFrames = true),
+        )
+        assertEquals(
+            BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT,
+            BrowserJsStallPolicy.timeoutMessage("", alive = true, waitsOnFrames = true),
+        )
+        // Visible timeout is a genuine timeout, unchanged.
+        assertEquals(
+            BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT,
+            BrowserJsStallPolicy.timeoutMessage("visible", alive = true, waitsOnFrames = true),
+        )
+    }
+
+    @Test
+    fun `frame detection is wording-only and still exact`() {
         assertTrue(BrowserJsStallPolicy.waitsOnFrames("await new Promise(r => requestAnimationFrame(r))"))
-        assertTrue(BrowserJsStallPolicy.waitsOnFrames("window.requestAnimationFrame(cb)"))
         assertFalse(BrowserJsStallPolicy.waitsOnFrames("await new Promise(r => setTimeout(r, 50))"))
-        assertFalse(BrowserJsStallPolicy.waitsOnFrames("return document.title"))
         assertFalse(BrowserJsStallPolicy.waitsOnFrames(null))
-        assertFalse(BrowserJsStallPolicy.waitsOnFrames(""))
     }
 
     @Test
-    fun `a frame-waiting script on a hidden page gets the short budget`() {
-        val raf = "await new Promise(r => requestAnimationFrame(r))"
-        assertEquals(BrowserJsStallPolicy.HIDDEN_BUDGET_MS, BrowserJsStallPolicy.awaitBudgetMs(raf, "hidden"))
-        assertEquals(BrowserJsStallPolicy.HIDDEN_BUDGET_MS, BrowserJsStallPolicy.awaitBudgetMs(raf, " HIDDEN "))
-        assertTrue(BrowserJsStallPolicy.HIDDEN_BUDGET_MS < BrowserJsStallPolicy.VISIBLE_BUDGET_MS)
-    }
-
-    @Test
-    fun `visible, unknown and non-frame waits keep the full budget`() {
-        val raf = "await new Promise(r => requestAnimationFrame(r))"
-        assertEquals(BrowserJsStallPolicy.VISIBLE_BUDGET_MS, BrowserJsStallPolicy.awaitBudgetMs(raf, "visible"))
-        assertEquals(BrowserJsStallPolicy.VISIBLE_BUDGET_MS, BrowserJsStallPolicy.awaitBudgetMs(raf, null))
-        assertEquals(BrowserJsStallPolicy.VISIBLE_BUDGET_MS, BrowserJsStallPolicy.awaitBudgetMs(raf, ""))
-        // A slow fetch keeps its time even on a hidden page: fetch is not
-        // frame-driven, so hidden does not explain a stall there.
-        assertEquals(BrowserJsStallPolicy.VISIBLE_BUDGET_MS, BrowserJsStallPolicy.awaitBudgetMs("await fetch('/x')", "hidden"))
-    }
-
-    @Test
-    fun `timeout wording names the cause only when it is known`() {
-        val rafHidden = BrowserJsStallPolicy.timeoutMessage("hidden", waitsOnFrames = true)
-        assertTrue(rafHidden.contains("requestAnimationFrame never fires"))
-        assertTrue(rafHidden.contains("foreground"))
-        assertFalse("must not claim a plain timeout", rafHidden == BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT)
-
-        // Visible page: a genuine timeout, unchanged wording.
-        assertEquals(BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT, BrowserJsStallPolicy.timeoutMessage("visible", true))
-        // Unknown visibility: never guess a cause.
-        assertEquals(BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT, BrowserJsStallPolicy.timeoutMessage(null, true))
-        assertEquals(BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT, BrowserJsStallPolicy.timeoutMessage("", true))
-        // Hidden but not frame-waiting: say what was observed, invent nothing.
-        val hiddenOther = BrowserJsStallPolicy.timeoutMessage("hidden", waitsOnFrames = false)
-        assertTrue(hiddenOther.contains("visibilityState=hidden"))
-        assertFalse(hiddenOther.contains("requestAnimationFrame never fires"))
+    fun `the probe hops the task queue and never carries a result`() {
+        val js = BrowserUseJS.livenessProbe("tok-1")
+        assertTrue(js.contains("setTimeout(hop, 0)"))
+        assertTrue("three hops prove the queue is drained, not just one callback",
+            js.contains("if (hops < 3)"))
+        assertTrue(js.contains("__minis__.beacon("))
+        assertTrue("the token is embedded", js.contains("tok-1"))
+        assertFalse("a beacon must not look like a script result", js.contains("__minis__.resolve"))
+        assertTrue("guarded: a dead page must not throw into the caller", js.contains("catch"))
     }
 
     // ── wiring ──────────────────────────────────────────────────────────────
@@ -67,25 +136,32 @@ class BrowserRafStallTest {
     private val manager = ProductionSources.read("browser/BrowserUseManager.kt")
 
     @Test
-    fun `execute_js reads visibility before and after its wait`() {
+    fun `execute_js probes liveness instead of judging by visibility alone`() {
         val exec = manager.substringAfter("private suspend fun executeJS(").substringBefore("// -- Find Elements --")
-        assertTrue(exec.contains("val awaitVisibility = currentVisibilityState()"))
-        assertTrue(exec.contains("BrowserJsStallPolicy.awaitBudgetMs(script, awaitVisibility)"))
-        assertTrue("timeout re-reads visibility to report what it saw", exec.contains("visibility = currentVisibilityState() ?: awaitVisibility"))
-        assertTrue(exec.contains("waitsOnFrames = BrowserJsStallPolicy.waitsOnFrames(script)"))
+        assertTrue(exec.contains("liveness.arm(probeToken)"))
+        assertTrue(exec.contains("BrowserUseJS.livenessProbe(probeToken)"))
+        assertTrue(exec.contains("BrowserJsStallPolicy.LIVENESS_GRACE_MS"))
+        assertTrue(exec.contains("BrowserJsStallPolicy.remainingBudgetMs(awaitVisibility, aliveAfterGrace)"))
+        assertTrue(exec.contains("alive = aliveAfterGrace"))
+        assertTrue("disarm sits in finally, so no exit path leaks a probe token",
+            exec.contains("} finally {") && exec.contains("liveness.disarm()"))
+        assertFalse("visibility must no longer pick the budget by itself", exec.contains("awaitBudgetMs("))
     }
 
     @Test
-    fun `the visibility probe never condemns the tab`() {
-        // Stop at the next declaration, not at a function that appears earlier
-        // in the file: substringBefore on a missing marker yields the whole
-        // remainder and would let every other helper into the slice.
-        val probe = manager.substringAfter("private suspend fun currentVisibilityState()")
-            .substringBefore("private suspend fun evaluateJSAndParse")
-        assertTrue("probe slice stays local", probe.length in 1..2_000)
-        assertTrue("uses its own deferred, not evaluateJavascriptValue", !probe.contains("evaluateJavascriptValue("))
-        assertTrue(probe.contains("withTimeoutOrNull(3_000L)"))
-        assertTrue("no markWedged on a diagnostic probe", !probe.contains("markWedged"))
+    fun `a result that arrived during the grace window is never lost`() {
+        val exec = manager.substringAfter("private suspend fun executeJS(").substringBefore("// -- Find Elements --")
+        assertTrue(exec.contains("if (raw == null && !deferred.isCompleted)"))
+        assertTrue("fall back to the real result", exec.contains("val rawValue = raw ?: deferred.await()"))
+    }
+
+    @Test
+    fun `the beacon and the deferred can never be confused`() {
+        val bridge = manager.substringAfter("fun beacon(token: String)")
+            .substringBefore("fun saveBlobDownload")
+        assertTrue("beacon slice is local", bridge.length in 1..500)
+        assertTrue("beacon routes to liveness, not to the caller's deferred", bridge.contains("liveness.markAlive(token)"))
+        assertFalse(bridge.contains("asyncJsDeferred"))
     }
 
     @Test

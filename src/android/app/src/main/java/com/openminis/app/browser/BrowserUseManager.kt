@@ -473,6 +473,13 @@ class BrowserUseManager(
     /** Deferred used by executeJS to receive results from async scripts via JS bridge. */
     private var asyncJsDeferred: CompletableDeferred<String>? = null
 
+    /**
+     * [browser-p08-hidden-budget] Answers "is this page's event loop actually
+     * running", so a pending `execute_js` on a hidden tab is only failed early
+     * when nothing is draining the task queue.
+     */
+    private val liveness = BrowserPageLiveness()
+
     /** Per-tab ownership token and generation for snapshot element references. */
     private val managerToken: Long = SnapshotRefRegistry.nextManagerToken()
     @Volatile
@@ -516,6 +523,17 @@ class BrowserUseManager(
         @JavascriptInterface
         fun reject(error: String) {
             asyncJsDeferred?.complete("{\"error\":${JSONObject.quote(error)}}")
+        }
+
+        /**
+         * [browser-p08-hidden-budget] Liveness beacon from
+         * [BrowserUseJS.livenessProbe]. Proof that the page's event loop is
+         * draining, so a still-pending `execute_js` is slow rather than stuck.
+         * Never carries a result: the token is matched and dropped.
+         */
+        @JavascriptInterface
+        fun beacon(token: String) {
+            liveness.markAlive(token)
         }
 
         /**
@@ -1880,25 +1898,44 @@ class BrowserUseManager(
                     if (BrowserJSResult.decode(value) == null) deferred.complete(EXECUTE_JS_DID_NOT_PARSE)
                 }
             }
-            // [browser-p05-raf-stall] requestAnimationFrame does not fire while
-            // the page is not painted, so a script that awaits a frame on a
-            // hidden tab can never settle. Waiting the full 30s only teaches
-            // the agent "timed out"; a hidden page gets a shorter budget and
-            // an error that names the real cause.
+            // [browser-p05-raf-stall] [browser-p08-hidden-budget] A page that is
+            // not painted fires no rAF, so a frame-awaiting script can never
+            // settle. "Hidden" alone is not enough evidence to cut a call
+            // short (setTimeout/fetch keep running in the background), so a
+            // liveness probe runs alongside and asks the task queue directly.
             val awaitVisibility = currentVisibilityState()
-            val budgetMs = BrowserJsStallPolicy.awaitBudgetMs(script, awaitVisibility)
-            val raw = withTimeoutOrNull(budgetMs) { deferred.await() }
-                ?: run {
-                    asyncJsDeferred = null
-                    return BrowserActionResult.error(
-                        BrowserJsStallPolicy.timeoutMessage(
-                            visibility = currentVisibilityState() ?: awaitVisibility,
-                            waitsOnFrames = BrowserJsStallPolicy.waitsOnFrames(script),
-                        ),
-                    )
+            val probeToken = "liveness-${System.nanoTime()}"
+            liveness.arm(probeToken)
+            runCatching {
+                withContext(Dispatchers.Main) {
+                    webView.evaluateJavascript(BrowserUseJS.livenessProbe(probeToken), null)
                 }
+            }
+            // Learn what the probe saw, then wait out the rest of the budget.
+            withTimeoutOrNull(BrowserJsStallPolicy.LIVENESS_GRACE_MS) {
+                while (!liveness.isAlive()) delay(50)
+            }
+            val aliveAfterGrace = liveness.isAlive()
+            val remainingMs = BrowserJsStallPolicy.remainingBudgetMs(awaitVisibility, aliveAfterGrace)
+            val raw = if (remainingMs <= 0L) {
+                null
+            } else {
+                withTimeoutOrNull(remainingMs) { deferred.await() }
+            }
+            if (raw == null && !deferred.isCompleted) {
+                asyncJsDeferred = null
+                return BrowserActionResult.error(
+                    BrowserJsStallPolicy.timeoutMessage(
+                        visibility = currentVisibilityState() ?: awaitVisibility,
+                        alive = aliveAfterGrace,
+                        waitsOnFrames = BrowserJsStallPolicy.waitsOnFrames(script),
+                    ),
+                )
+            }
+            // The script may have resolved while the loop was being drained.
+            val rawValue = raw ?: deferred.await()
             asyncJsDeferred = null
-            if (raw == EXECUTE_JS_DID_NOT_PARSE) {
+            if (rawValue == EXECUTE_JS_DID_NOT_PARSE) {
                 val detail = try {
                     evaluateJavascriptValue(BrowserUseJS.syntaxCheck(script))
                 } catch (_: Exception) {
@@ -1906,7 +1943,7 @@ class BrowserUseManager(
                 }
                 return BrowserActionResult.error(BrowserJSResult.syntaxErrorMessage(detail))
             }
-            val json = try { JSONObject(raw) } catch (_: Exception) { null }
+            val json = try { JSONObject(rawValue) } catch (_: Exception) { null }
             if (json != null) {
                 if (json.has("error")) {
                     BrowserActionResult.error(json.getString("error"))
@@ -1914,11 +1951,16 @@ class BrowserUseManager(
                     BrowserActionResult(text = formatJSONResult(json))
                 }
             } else {
-                BrowserActionResult(text = raw)
+                BrowserActionResult(text = rawValue)
             }
         } catch (e: Exception) {
             asyncJsDeferred = null
             BrowserActionResult.error("JavaScript error: ${e.message}")
+        } finally {
+            // [browser-p08-hidden-budget] Every exit path forgets the probe:
+            // a token left armed would let a late beacon from this page be
+            // read as the next call being alive.
+            liveness.disarm()
         }
     }
 

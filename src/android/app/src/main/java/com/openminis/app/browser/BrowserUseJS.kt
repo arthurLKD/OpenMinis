@@ -56,6 +56,48 @@ ${if (requiresBody) BODY_CHECK_JS else ""}
         "'Script threw: ' + ((e && e.name) || 'Error') + ': ' + ((e && e.message) || String(e))"
 
     /**
+     * [browser-p08-hidden-budget] Liveness probe run alongside an `execute_js`
+     * that is still pending, to find out whether the page's *event loop* is
+     * advancing at all.
+     *
+     * Why not just ask `document.visibilityState`: a hidden page is still
+     * fully alive. `setTimeout`, `Promise` microtasks, `fetch` and XHR all
+     * keep running while hidden — only paint-driven callbacks (rAF, CSS
+     * animation frames, IntersectionObserver's delivery loop) stop. So
+     * "hidden" alone is no reason to cut a legitimate slow `fetch` short.
+     *
+     * The probe sets three nested `setTimeout(0)` hops: each hop proves the
+     * task queue is being drained. A page whose loop is frozen (background
+     * timer throttling, a wedged renderer) never gets past the first hop, and
+     * the missing beacon is the evidence — it is measured, not assumed.
+     *
+     * The beacon rides the same `__minis__` bridge with a distinct prefix, so
+     * it can never be mistaken for the script's own result. It resolves to
+     * nothing and touches no page state.
+     */
+    fun livenessProbe(token: String): String = """
+(function() {
+    try {
+        if (typeof setTimeout !== 'function') return 'no-setTimeout';
+        var hops = 0;
+        function hop() {
+            hops++;
+            if (hops < 3) { setTimeout(hop, 0); return; }
+            try {
+                if (typeof __minis__ !== 'undefined' && __minis__ && typeof __minis__.beacon === 'function') {
+                    __minis__.beacon(${org.json.JSONObject.quote(token)});
+                }
+            } catch (_) {}
+        }
+        setTimeout(hop, 0);
+        return 'armed';
+    } catch (e) {
+        return 'error';
+    }
+})()
+""".trim()
+
+    /**
      * Compiles an execute_js [script] as an async function body WITHOUT
      * running it, and returns the SyntaxError text ("SyntaxError: …") or ''
      * when it compiles. Used only after the wrapped script failed to run:

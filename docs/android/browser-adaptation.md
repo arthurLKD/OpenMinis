@@ -16,11 +16,14 @@ embed Lightpanda or promise to pass Cloudflare/other challenges.
   `click_ref` acts on that element; `type_ref` is text-entry only and drafts a value without
   silently submitting or flipping checkboxes. Event-driven editors may need verification.
   A `type_ref` result names the ref and element it acted on (not a bare `?`).
-- `execute_js` that awaits `requestAnimationFrame` on a **hidden** page cannot settle, because frames
-  are only produced for painted pages. Such a call now gets a 6 s budget instead of 30 s and fails
-  with a message naming `document.visibilityState=hidden` and the two ways out (foreground the app /
-  take a screenshot to bind the render surface, or await `setTimeout`/`fetch` instead). Visible pages
-  and scripts that do not wait on frames keep the full 30 s budget. See `BrowserJsStallPolicy`.
+- `execute_js` that awaits `requestAnimationFrame` cannot settle while the page is not painted, and a
+  page whose event loop is frozen (background timer throttling, a wedged renderer) cannot settle at
+  all. A **liveness probe** runs alongside every `execute_js`: it hops the task queue three times and
+  reports back over the `__minis__` bridge (`BrowserPageLiveness`), so "is this page still running"
+  is **measured**, not guessed from `document.visibilityState`. A hidden page is alive — `setTimeout`,
+  microtasks and `fetch` keep running — so it keeps the full budget; only a page that cannot answer
+  the probe within `BrowserJsStallPolicy.LIVENESS_GRACE_MS` (2 s) fails immediately, and its message
+  names what was measured. Unknown visibility never fails early. See `BrowserJsStallPolicy`.
 - Android WebView's default UA is used for the mobile profile. Desktop mode reuses that engine's
   real version tokens with the desktop platform token and retains `wv`; it does not invent a
   native Chrome client. UA-CH `mobile` is kept in step.

@@ -215,7 +215,8 @@ class BrowserJSErrorDetailTest {
         assertTrue(exec.contains("BrowserJSResult.syntaxErrorMessage(detail)"))
         // [browser-p05-raf-stall] The flat "timed out (30s)" string moved into
         // BrowserJsStallPolicy, which picks the budget and the wording.
-        assertTrue(exec.contains("BrowserJsStallPolicy.awaitBudgetMs(script, awaitVisibility)"))
+        assertTrue(exec.contains("BrowserJsStallPolicy.LIVENESS_GRACE_MS"))
+        assertTrue(exec.contains("BrowserJsStallPolicy.remainingBudgetMs(awaitVisibility, aliveAfterGrace)"))
         assertTrue(exec.contains("BrowserJsStallPolicy.timeoutMessage("))
         assertEquals("JavaScript execution timed out (30s)", BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT)
     }
