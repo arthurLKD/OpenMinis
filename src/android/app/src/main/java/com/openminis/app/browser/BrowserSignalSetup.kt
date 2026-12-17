@@ -79,6 +79,40 @@ object BrowserSignalSetup {
     }
 
     /**
+     * [browser-p09-xrw-value] Re-apply only the `X-Requested-With` replacement
+     * for the document the tab has just committed to.
+     *
+     * Custom-header rules are **origins**, and a tab is configured before it
+     * has a document (tab creation, then `loadUrl`). Without this, the first
+     * navigation of every new tab would still ship the app's package id even
+     * though a later UA switch replaced it — which is exactly what a real
+     * device showed.
+     *
+     * Deliberately does not touch the UA string or UA-CH: those are correct
+     * already and re-writing them on every commit would make the tab flicker
+     * its identity mid-load.
+     *
+     * @return true when the replacement was registered for this origin.
+     */
+    fun applyRequestedWithForCurrentPage(webView: WebView, profile: UserAgentProfile): Boolean {
+        val value = BrowserUaPolicy.requestedWithValue(profile, null) ?: return false
+        if (!webView.hasDocumentUrl()) return false
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)) return false
+        val origin = BrowserUaPolicy.originOf(webView.url) ?: return false
+        return runCatching {
+            WebViewCompat.getProfile(webView).addCustomHeader(
+                CustomHeader("X-Requested-With", value, setOf(origin)),
+            )
+            true
+        }.onFailure {
+            Log.w(TAG, "addCustomHeader on commit failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    private fun WebView.hasDocumentUrl(): Boolean =
+        runCatching { !url.isNullOrBlank() }.getOrDefault(false)
+
+    /**
      * The engine's untouched default UA for this device, or null when the
      * provider could not be reached. Read from the static API rather than
      * `settings.userAgentString`, so it keeps returning the true default after
@@ -135,28 +169,29 @@ object BrowserSignalSetup {
         // app id stops leaking without inventing a new identity for the tab.
         var requestedWithReplaced = false
         val requestedWithValue = BrowserUaPolicy.requestedWithValue(profile, customUa)
-        val origin = BrowserUaPolicy.originOf(currentUrl())
-        if (requestedWithValue != null && origin != null &&
-            WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)
-        ) {
-            requestedWithReplaced = runCatching {
-                WebViewCompat.getProfile(webView).addCustomHeader(
-                    CustomHeader("X-Requested-With", requestedWithValue, setOf(origin)),
-                )
-                true
-            }.onFailure {
-                notes += "x-requested-with:${it.javaClass.simpleName}"
-                Log.w(TAG, "addCustomHeader failed: ${it.message}")
-            }.getOrDefault(false)
-            if (!requestedWithReplaced &&
-                !WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)
-            ) {
-                notes += "x-requested-with:custom-headers-unsupported"
+        if (requestedWithValue != null && WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)) {
+            // A tab is configured before it has a document, so the first call
+            // has no origin to scope to. That is not a dead end: the caller
+            // re-applies on commit (see BrowserUseManager.onPageCommitVisible),
+            // and this call reports honestly in the meantime.
+            val origin = BrowserUaPolicy.originOf(currentUrl())
+            if (origin != null) {
+                requestedWithReplaced = runCatching {
+                    WebViewCompat.getProfile(webView).addCustomHeader(
+                        CustomHeader("X-Requested-With", requestedWithValue, setOf(origin)),
+                    )
+                    true
+                }.onFailure {
+                    notes += "x-requested-with:${it.javaClass.simpleName}"
+                    Log.w(TAG, "addCustomHeader failed: ${it.message}")
+                }.getOrDefault(false)
+            } else {
+                notes += "x-requested-with:no-origin"
             }
         } else if (requestedWithValue == null) {
             notes += "x-requested-with:kept-for-custom-ua"
         } else {
-            notes += "x-requested-with:no-origin"
+            notes += "x-requested-with:custom-headers-unsupported"
         }
         if (!requestedWithReplaced) notes += "x-requested-with:sent-by-webview"
 

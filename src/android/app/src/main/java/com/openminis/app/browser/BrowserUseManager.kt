@@ -810,6 +810,12 @@ class BrowserUseManager(
                 // [FIX-261114-23] The new page has content: from here a slow
                 // load is slow sub-resources, not a navigation going nowhere.
                 navigationCommitted = true
+                // [browser-p09-xrw-value] The tab has a document now, so the
+                // X-Requested-With replacement finally has an origin to scope
+                // to. Tab creation happened before any URL existed; without
+                // this, a new tab's first navigation would still ship the
+                // app's package id until some other apply happened to run.
+                BrowserSignalSetup.applyRequestedWithForCurrentPage(view, currentProfile)
                 // Match a top-level completion whose onPageStarted was missed
                 // by the client (preloaded/restored pages). A subframe has no
                 // business invalidating the top document's element refs.

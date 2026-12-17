@@ -92,6 +92,32 @@ class BrowserXrwValueTest {
     }
 
     @Test
+    fun `a tab configured before it has a document re-applies on commit`() {
+        // Tab creation runs before loadUrl, so the first apply has no origin.
+        // Without the commit hook a new tab's first navigation would still
+        // ship the package id — observed on a real device with build 40.
+        val commit = manager.substringAfter("override fun onPageCommitVisible").substringBefore("override fun onPageFinished")
+        assertTrue(commit.contains("BrowserSignalSetup.applyRequestedWithForCurrentPage(view, currentProfile)"))
+
+        val hook = setup.substringAfter("fun applyRequestedWithForCurrentPage")
+            .substringBefore("private fun WebView.hasDocumentUrl")
+        assertTrue("gated on the provider feature", hook.contains("CUSTOM_REQUEST_HEADERS"))
+        assertTrue("scoped to the committed origin", hook.contains("originOf(webView.url)"))
+        assertTrue("never fatal", hook.contains("runCatching"))
+        assertFalse("must not rewrite the UA mid-load", hook.contains("userAgentString"))
+        assertFalse("must not touch UA-CH mid-load", hook.contains("setUserAgentMetadata"))
+        assertTrue("bails out when there is no document yet", hook.contains("hasDocumentUrl"))
+    }
+
+    @Test
+    fun `an origin-less apply says so instead of claiming success`() {
+        val block = setup.substringAfter("// ── 2. X-Requested-With").substringBefore("// ── 3. UA-CH")
+        assertTrue(block.contains("\"x-requested-with:no-origin\""))
+        assertTrue("a provider without the feature is named too",
+            block.contains("\"x-requested-with:custom-headers-unsupported\""))
+    }
+
+    @Test
     fun `the report distinguishes replaced from visible`() {
         assertTrue(setup.contains("requestedWithReplaced"))
         assertTrue("says the id was replaced", setup.contains("app id replaced"))
