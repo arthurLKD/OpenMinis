@@ -24,7 +24,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+# scripts/ lives directly under the repo root: one level up, not two.
+REPO_ROOT="$(cd "$HERE/.." && pwd)"
 GRADLE_DIR="$REPO_ROOT/src/android"
 RESULTS="$GRADLE_DIR/app/build/test-results/testGithubReleaseUnitTest"
 VERIFIER="$HERE/verify_vdisplay_test_results.py"
@@ -75,12 +76,23 @@ run_gradle() {
   ( cd "$GRADLE_DIR" && ./gradlew :app:testGithubReleaseUnitTest "${args[@]}" --stacktrace )
 }
 
-cd "$GRADLE_DIR" && chmod +x gradlew
+cd "$GRADLE_DIR" || { echo "::error::gradle dir missing: $GRADLE_DIR"; exit 1; }
+[ -x gradlew ] || { echo "::error::gradlew missing in $GRADLE_DIR"; exit 1; }
+[ -f "$VERIFIER" ] || { echo "::error::verifier missing: $VERIFIER"; exit 1; }
 
-if run_gradle; then
+if OUT=$(run_gradle 2>&1); then
+  printf '%s\n' "$OUT"
   echo "unit tests passed"
 else
-  echo "::warning::unit tests failed once; clearing reports and retrying (flaky Robolectric fetch?)"
+  printf '%s\n' "$OUT"
+  # Only the known fetch failure is worth a retry. Any other failure (a real
+  # assertion, a bad path, a compile error) must surface immediately: retrying
+  # it just doubles the time to a red build and hides the cause.
+  if ! printf '%s' "$OUT" | grep -q 'MavenArtifactFetcher\|Could not download\|IOException'; then
+    echo "::error::unit tests failed (not a Robolectric fetch problem; no retry)"
+    exit 1
+  fi
+  echo "::warning::Robolectric fetch failed; clearing reports and retrying once"
   # Never let attempt-1 XML satisfy the verifier for suites attempt-2 skips.
   rm -rf "$RESULTS"
   if ! run_gradle; then
