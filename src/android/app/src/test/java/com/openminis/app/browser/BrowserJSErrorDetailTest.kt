@@ -213,6 +213,10 @@ class BrowserJSErrorDetailTest {
         assertTrue(exec.contains("__minis__.reject(\${BrowserUseJS.SCRIPT_THREW_JS});"))
         assertTrue(exec.contains("if (BrowserJSResult.decode(value) == null) deferred.complete(EXECUTE_JS_DID_NOT_PARSE)"))
         assertTrue(exec.contains("BrowserJSResult.syntaxErrorMessage(detail)"))
-        assertTrue("timeout text unchanged", exec.contains("\"JavaScript execution timed out (30s)\""))
+        // [browser-p05-raf-stall] The flat "timed out (30s)" string moved into
+        // BrowserJsStallPolicy, which picks the budget and the wording.
+        assertTrue(exec.contains("BrowserJsStallPolicy.awaitBudgetMs(script, awaitVisibility)"))
+        assertTrue(exec.contains("BrowserJsStallPolicy.timeoutMessage("))
+        assertEquals("JavaScript execution timed out (30s)", BrowserJsStallPolicy.PLAIN_TIMEOUT_TEXT)
     }
 }

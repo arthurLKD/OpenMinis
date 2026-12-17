@@ -1880,10 +1880,22 @@ class BrowserUseManager(
                     if (BrowserJSResult.decode(value) == null) deferred.complete(EXECUTE_JS_DID_NOT_PARSE)
                 }
             }
-            val raw = withTimeoutOrNull(30_000L) { deferred.await() }
+            // [browser-p05-raf-stall] requestAnimationFrame does not fire while
+            // the page is not painted, so a script that awaits a frame on a
+            // hidden tab can never settle. Waiting the full 30s only teaches
+            // the agent "timed out"; a hidden page gets a shorter budget and
+            // an error that names the real cause.
+            val awaitVisibility = currentVisibilityState()
+            val budgetMs = BrowserJsStallPolicy.awaitBudgetMs(script, awaitVisibility)
+            val raw = withTimeoutOrNull(budgetMs) { deferred.await() }
                 ?: run {
                     asyncJsDeferred = null
-                    return BrowserActionResult.error("JavaScript execution timed out (30s)")
+                    return BrowserActionResult.error(
+                        BrowserJsStallPolicy.timeoutMessage(
+                            visibility = currentVisibilityState() ?: awaitVisibility,
+                            waitsOnFrames = BrowserJsStallPolicy.waitsOnFrames(script),
+                        ),
+                    )
                 }
             asyncJsDeferred = null
             if (raw == EXECUTE_JS_DID_NOT_PARSE) {
@@ -2348,6 +2360,32 @@ class BrowserUseManager(
     private suspend fun evaluateAndReturn(js: String): BrowserActionResult =
         evaluateActionScript(js) { BrowserActionResult(text = formatJSONResult(it)) }
 
+    /**
+     * [browser-p05-raf-stall] The document's current `visibilityState`, or
+     * null when it cannot be read (no body, wedged renderer, a non-HTML
+     * document). Read-only and cheap; the caller only uses it to choose a
+     * timeout budget and to word a timeout, never to decide whether to run.
+     */
+    private suspend fun currentVisibilityState(): String? {
+        if (isRendererDead) return null
+        // Deliberately NOT [evaluateJavascriptValue]: that one marks the tab
+        // wedged when its callback misses, and a diagnostic probe must never
+        // condemn a tab. A missed callback here just means "unknown".
+        return try {
+            val deferred = CompletableDeferred<String>()
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript(
+                    "(function(){ try { return String(document.visibilityState || ''); } catch (_) { return ''; } })()",
+                ) { value -> deferred.complete(value ?: "null") }
+            }
+            withTimeoutOrNull(3_000L) { deferred.await() }
+                ?.let { BrowserJSResult.decode(it) }
+                ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun evaluateJSAndParse(js: String): BrowserActionResult =
         evaluateActionScript(js) { BrowserActionResult(text = formatJSONResult(it)) }
 
@@ -2392,9 +2430,18 @@ class BrowserUseManager(
                 if (text.isNotEmpty()) append("  Text: ${text.take(200)}")
             }
             json.optBoolean("typed") -> {
-                val sel = json.optString("selector", "?")
+                // [browser-p05-ref-report] click_ref/type_ref report the ref
+                // they acted on; selector-based type reports the selector. The
+                // old text read only `selector`, so every type_ref result said
+                // "into ?" - a tool result that hides which element was
+                // touched is exactly what element refs exist to prevent.
+                val target = json.optString("ref", "").takeIf { it.isNotEmpty() }
+                    ?.let { "ref $it" }
+                    ?: json.optString("selector", "?")
                 val len = json.optInt("length", 0)
-                append("Typed $len chars into $sel")
+                append("Typed $len chars into $target")
+                val tag = json.optString("tag", "")
+                if (tag.isNotEmpty()) appendLine().append("  Element: <$tag>")
             }
             json.optBoolean("scrolled") -> {
                 val dir = json.optString("direction", "?")

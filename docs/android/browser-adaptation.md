@@ -15,6 +15,12 @@ embed Lightpanda or promise to pass Cloudflare/other challenges.
   them. A missing/foreign/stale/disabled/hidden ref fails without guessing another control.
   `click_ref` acts on that element; `type_ref` is text-entry only and drafts a value without
   silently submitting or flipping checkboxes. Event-driven editors may need verification.
+  A `type_ref` result names the ref and element it acted on (not a bare `?`).
+- `execute_js` that awaits `requestAnimationFrame` on a **hidden** page cannot settle, because frames
+  are only produced for painted pages. Such a call now gets a 6 s budget instead of 30 s and fails
+  with a message naming `document.visibilityState=hidden` and the two ways out (foreground the app /
+  take a screenshot to bind the render surface, or await `setTimeout`/`fetch` instead). Visible pages
+  and scripts that do not wait on frames keep the full 30 s budget. See `BrowserJsStallPolicy`.
 - Android WebView's default UA is used for the mobile profile. Desktop mode reuses that engine's
   real version tokens with the desktop platform token and retains `wv`; it does not invent a
   native Chrome client. UA-CH `mobile` is kept in step. Where supported by the installed WebView
@@ -43,8 +49,28 @@ jars, and a Node fake-DOM exercise of actual generated scripts covered a basic s
 password/URL redaction and ref click/type success. These are not real WebView or device tests.
 
 On-device checks still required: request-header observation on a disposable httpbin/fetch endpoint;
-UA/UA-CH desktop→mobile round trip; snapshot count/ref correctness on real dynamic DOM; ref failure
-after real navigation; rAF/visibility/frame-counter logs on a disposable page; absence of IME or
-physical-screen focus changes; release/takeover/background/capture lease cleanup and periodic
-battery check; existing OpenUI/background display smoke checks. Never use payment, login or
-message-send flows as a smoke test. Do not bypass challenges, authentication or permission prompts.
+UA/UA-CH desktop→mobile round trip; ref failure after real navigation; release/takeover/background/
+capture lease cleanup and periodic battery check; existing OpenUI/background display smoke checks.
+Never use payment, login or message-send flows as a smoke test. Do not bypass challenges,
+authentication or permission prompts.
+
+### On-device results (build34, 2026-12-17, Pixel-class device, Android 17, WebView 155)
+
+Verified on a real device with the release APK (pid/tag `BrowserRenderSurface`, `BrowserSignal`):
+
+- Snapshot: bounded semantic tree, 31 interactive elements with stable refs, viewport CSS bounds,
+  rAF state and bot heuristic returned.
+- `click_ref` on a real page navigated successfully; refs from the pre-navigation snapshot were
+  refused with "no active snapshot" rather than silently reused.
+- `type_ref` fills a real `<input>` and `<textarea>` (value read back from the page); a dynamically
+  inserted button is visible to a fresh snapshot and clickable; refs from the superseded snapshot
+  are rejected as stale.
+- Mobile UA is the device's real WebView UA; desktop mode swaps the platform token and keeps `wv`,
+  with UA-CH `mobile` following it in both directions.
+- Private render surface binds while the app is foregrounded: `attached tab … foreground=true`,
+  `visual state confirmed … after 0 frame(s)`, rAF measured at 120 fps, `document.visibilityState`
+  `visible`, no IME shown (`mInputShown=false`) and focus stays in the app. Release paths were
+  observed for capture, grace expiry and viewport change.
+- Still open: `X-Requested-With` remains on this provider (feature unsupported); the header is
+  reported, not hidden.
+- Not attempted: Google OAuth in WebView (permanently disallowed); audio/`PLAY_AUDIO` state unchanged.
