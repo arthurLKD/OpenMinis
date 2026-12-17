@@ -218,4 +218,45 @@ object BrowserUaPolicy {
         if (trimmed.any { it == '\n' || it == '\r' || it == '\u0000' }) return null
         return trimmed
     }
+
+    /**
+     * [browser-p09-xrw-value] The `X-Requested-With` value an agent tab should
+     * send instead of the hosting app's package id, or null to leave the
+     * platform's own behaviour alone.
+     *
+     * Why this exists: WebView's network layer only injects the package id
+     * when the request does not already carry the header, and the header
+     * itself can no longer be removed (M142 deleted the allow-list API — see
+     * [requestedWithHeaderRemovable]). A custom header with origin rules takes
+     * precedence, so the app identity never reaches the wire.
+     *
+     * Deliberately `XMLHttpRequest`, not a made-up token: that is the value
+     * the header had for its entire documented life, so a server that still
+     * reads it takes the branch it always did. Anything else — a fake bundle
+     * id, an empty string, an invented browser name — would be a different
+     * kind of dishonesty and could change how legacy servers answer.
+     *
+     * Returns null for a custom UA profile that already names its own client:
+     * a user who typed an UA is not asking the tool to also rewrite
+     * `X-Requested-With`, and the tab has to keep saying what it really sends.
+     */
+    fun requestedWithValue(profile: UserAgentProfile, customUa: String?): String? = when {
+        profile == UserAgentProfile.CUSTOM && !customUa.isNullOrBlank() -> null
+        else -> "XMLHttpRequest"
+    }
+
+    /**
+     * "https://example.com" for a URL, or null when it has no usable origin.
+     * Custom-header rules are origins, not URL patterns; a `data:`/`blob:` or
+     * opaque document has no origin a request can match.
+     */
+    fun originOf(url: String?): String? {
+        val raw = url?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return runCatching { java.net.URI(raw) }
+            .getOrNull()
+            ?.takeIf { it.scheme.equals("http", true) || it.scheme.equals("https", true) }
+            ?.takeIf { !it.host.isNullOrBlank() }
+            ?.let { "${it.scheme}://${it.host}${if (it.port > 0) ":${it.port}" else ""}" }
+    }
 }

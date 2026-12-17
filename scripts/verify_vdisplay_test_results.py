@@ -22,7 +22,7 @@ def verify(directory: Path) -> int:
         "BrowserSnapshotTest", "BrowserSnapshotJSTest", "BrowserUaHonestyTest",
         "BrowserUserAgentPerTabTest", "BrowserSurfacePolicyTest",
         "BrowserWebViewLeaseTest", "BrowserJSErrorDetailTest",
-        "BrowserSetViewportSerialTest", "BrowserRafStallTest",
+        "BrowserSetViewportSerialTest", "BrowserRafStallTest", "BrowserXrwValueTest",
         "BrowserTabOwnershipTest", "BrowserTabPoolRegistryTest",
         "BrowserTabPoolCollectableTest", "BrowserReleaseAllSemanticsTest",
         "BrowserScreenshotScrollOffsetTest", "BrowserActionGuardTest",

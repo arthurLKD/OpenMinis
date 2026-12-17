@@ -187,12 +187,14 @@ class BrowserUaHonestyTest {
         // unsupported, or report support and throw. Nothing may escape.
         assertTrue(setup.contains("WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)"))
         // [browser-p06-xrw-honest] The XRW allow-list API was removed in
-        // WebView M142 and deprecated in androidx.webkit 1.15.0; calling it is
-        // at best a no-op and at worst an UnsupportedOperationException, so
-        // the setup must not call it at all and must report the header as
-        // sent by the engine instead.
+        // WebView M142; calling it is at best a no-op and at worst an
+        // UnsupportedOperationException, so the setup must not call it at all.
         assertFalse(setup.contains("setRequestedWithHeaderOriginAllowList"))
         assertFalse(setup.contains("REQUESTED_WITH_HEADER_ALLOW_LIST"))
+        // [browser-p09-xrw-value] The value may be replaced (CUSTOM_REQUEST_HEADERS),
+        // and when it is not, the report says the app id is visible.
+        assertTrue(setup.contains("Feature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)"))
+        assertTrue(setup.contains("addCustomHeader("))
         assertTrue(setup.contains("\"x-requested-with:sent-by-webview\""))
         // Every risky call site is inside runCatching.
         val webkitCalls = setup.lines().filter { it.contains("WebSettingsCompat.") && it.contains("(") }

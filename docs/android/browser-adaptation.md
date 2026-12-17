@@ -31,13 +31,20 @@ embed Lightpanda or promise to pass Cloudflare/other challenges.
   Chromium deleted the origin allow-list implementation in WebView **M142** (commit `4c9bfe9e`,
   after cancelling the deprecation experiment), so the network layer injects
   `X-Requested-With: <package id>` on every request; AndroidX webkit deprecated the API in
-  **1.15.0** with the same wording. The tab therefore reports
-  `X-Requested-With on (WebView sends it; cannot be removed on M142+)` instead of claiming a
-  suppression that no longer happens. Known non-solutions, deliberately not used:
-  `shouldInterceptRequest` (the header is CORS-exempt and lands *after* that callback, so it can be
-  neither observed nor dropped; re-loading pages ourselves would also lose POST bodies, redirect
-  hops and the HTTP cache), `Profile#addCustomHeader` (overrides the *value* only, and turns it into
-  a normal CORS-relevant header), `HeaderInterceptor` (needs WebView M158+).
+  **1.15.0** with the same wording. **The app's package id is therefore replaced, not the header**:
+  the injector only fires when the request does not already carry the name, so a
+  `CustomHeader("X-Requested-With", "XMLHttpRequest", <origin of the current page>)` on the WebView's
+  `Profile` takes precedence (`androidx.webkit` **1.15.0**, `CUSTOM_REQUEST_HEADERS`). `XMLHttpRequest`
+  is the header's own documented value, so a legacy server takes the branch it always did; nothing
+  is invented. Scoped to one origin per apply (the apply points are tab creation, UA switch and the
+  `set_user_agent` action, each of which reloads), so a navigation to another origin re-applies on
+  the next entry point. Not applied when the profile is CUSTOM with a user-typed UA — see
+  `BrowserUaPolicy.requestedWithValue`. A tab that could not replace it reports
+  `X-Requested-With on, app id visible (cannot be removed on M142+)`; a tab that did reports
+  `on, app id replaced`. Known non-solutions, deliberately not used: `shouldInterceptRequest` (the
+  header is CORS-exempt and lands *after* that callback, so it can be neither observed nor dropped;
+  re-loading pages ourselves would also lose POST bodies, redirect hops and the HTTP cache), and
+  `HeaderInterceptor` (needs WebView M158+).
 - An active agent action may bind its private tab to a permission-free OWN_CONTENT_ONLY
   VirtualDisplay/Presentation/ImageReader (inactive on unsupported ROMs). It is not the separate
   Shizuku background display. Rendering is bounded, suppresses focus/touch into the physical

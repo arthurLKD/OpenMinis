@@ -3,8 +3,10 @@ package com.openminis.app.browser
 import android.util.Log
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.CustomHeader
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.WeakHashMap
 
@@ -38,12 +40,13 @@ object BrowserSignalSetup {
         /** The UA string in force (the engine default for [BrowserUaPolicy.UaSource.ENGINE_DEFAULT]). */
         val userAgent: String?,
         /**
-         * [browser-p06-xrw-honest] `X-Requested-With` is sent by WebView's
-         * network layer and cannot be removed on M142+. Always false today;
-         * kept as a field so the report can say so explicitly instead of
-         * leaving a blank (see BrowserUaPolicy.requestedWithHeaderRemovable).
+         * [browser-p06-xrw-honest] [browser-p09-xrw-value] True when the app's
+         * package id was replaced in `X-Requested-With` by a custom header, so
+         * the tab no longer announces the hosting app. The header itself is
+         * still sent — it cannot be removed on M142+ — so this is "value
+         * replaced", not "suppressed".
          */
-        val requestedWithSuppressed: Boolean,
+        val requestedWithReplaced: Boolean,
         /** True when UA-CH client hints were re-aligned with the profile. */
         val metadataAligned: Boolean,
         /** Machine-readable reasons for anything that could not be applied. */
@@ -65,7 +68,11 @@ object BrowserSignalSetup {
         fun summary(): String = buildString {
             append("UA ").append(uaSource.label)
             append(", X-Requested-With ").append(
-                if (requestedWithSuppressed) "off" else "on (WebView sends it; cannot be removed on M142+)",
+                if (requestedWithReplaced) {
+                    "on, app id replaced (cannot be removed on M142+)"
+                } else {
+                    "on, app id visible (cannot be removed on M142+)"
+                },
             )
             append(", UA-CH ").append(if (metadataAligned) "aligned" else "engine default")
         }
@@ -90,7 +97,20 @@ object BrowserSignalSetup {
      * Browser-Settings UA apply, so a UA switch can never leave the signal
      * layer half-configured.
      */
-    fun apply(webView: WebView, profile: UserAgentProfile, customUa: String? = null): Report {
+    fun apply(
+        webView: WebView,
+        profile: UserAgentProfile,
+        customUa: String? = null,
+        /**
+         * [browser-p09-xrw-value] The document URL the tab is on, used to scope
+         * the `X-Requested-With` replacement to that origin. A lambda because
+         * `WebView.url` may only be read on the UI thread and this is called
+         * from the main thread anyway; defaulting to null keeps every existing
+         * caller source-compatible (no origin -> no replacement, header stays
+         * as the engine sends it).
+         */
+        currentUrl: () -> String? = { null },
+    ): Report {
         val engineUa = engineDefaultUa(webView)
         val plan = BrowserUaPolicy.plan(profile, customUa, engineUa)
         val notes = mutableListOf<String>()
@@ -104,23 +124,41 @@ object BrowserSignalSetup {
         }
 
         // ── 2. X-Requested-With ─────────────────────────────────────────────
-        // [browser-p06-xrw-honest] WebView attaches `X-Requested-With:
-        // <app package id>` to every page request in the network layer. The
-        // allow-list that used to suppress it was deleted in WebView M142 and
-        // deprecated in androidx.webkit 1.15.0 (see
-        // BrowserUaPolicy.requestedWithHeaderRemovable), so the only honest
-        // report is "on". Deliberately no call to the deprecated setter: on a
-        // provider that still advertises the feature it is a no-op, and on
-        // one that does not it throws, which would just be noise in a
-        // best-effort configure path.
-        val suppressed = false
-        if (BrowserUaPolicy.requestedWithHeaderRemovable()) {
-            // Kept so a future provider that restores the API has one place
-            // to opt in; today this branch is unreachable by design.
-            notes += "x-requested-with:policy-claims-removable"
+        // [browser-p06-xrw-honest] [browser-p09-xrw-value] WebView attaches
+        // `X-Requested-With: <app package id>` to every page request in the
+        // network layer, and the allow-list that used to suppress it was
+        // deleted in WebView M142 (see
+        // BrowserUaPolicy.requestedWithHeaderRemovable). The header cannot be
+        // removed — but it can be *replaced*: the injector only fires when the
+        // request does not already carry the name, so a custom header wins.
+        // The replacement value is the header's own documented value, so the
+        // app id stops leaking without inventing a new identity for the tab.
+        var requestedWithReplaced = false
+        val requestedWithValue = BrowserUaPolicy.requestedWithValue(profile, customUa)
+        val origin = BrowserUaPolicy.originOf(currentUrl())
+        if (requestedWithValue != null && origin != null &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)
+        ) {
+            requestedWithReplaced = runCatching {
+                WebViewCompat.getProfile(webView).addCustomHeader(
+                    CustomHeader("X-Requested-With", requestedWithValue, setOf(origin)),
+                )
+                true
+            }.onFailure {
+                notes += "x-requested-with:${it.javaClass.simpleName}"
+                Log.w(TAG, "addCustomHeader failed: ${it.message}")
+            }.getOrDefault(false)
+            if (!requestedWithReplaced &&
+                !WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)
+            ) {
+                notes += "x-requested-with:custom-headers-unsupported"
+            }
+        } else if (requestedWithValue == null) {
+            notes += "x-requested-with:kept-for-custom-ua"
         } else {
-            notes += "x-requested-with:sent-by-webview"
+            notes += "x-requested-with:no-origin"
         }
+        if (!requestedWithReplaced) notes += "x-requested-with:sent-by-webview"
 
         // ── 3. UA-CH client hints ───────────────────────────────────────────
         // Only the `mobile` flag is ever touched (see
@@ -145,7 +183,7 @@ object BrowserSignalSetup {
         val report = Report(
             uaSource = plan.source,
             userAgent = plan.ua ?: engineUa,
-            requestedWithSuppressed = suppressed,
+            requestedWithReplaced = requestedWithReplaced,
             metadataAligned = aligned,
             notes = notes,
             engineUserAgent = engineUa,

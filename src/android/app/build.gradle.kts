@@ -594,7 +594,15 @@ dependencies {
     // https://appassets.androidplatform.net/ inside PwaActivity, so
     // sibling CSS/JS resolve against the file's parent dir without
     // granting WebView raw file:// access.
-    implementation("androidx.webkit:webkit:1.12.1")
+    //
+    // [browser-p09-xrw-value] 1.15.0 (not 1.12.1) for Profile#addCustomHeader /
+    // CustomHeader, the only supported way to stop WebView from stamping the
+    // app's package id into `X-Requested-With`: network layer only injects the
+    // package id when the request does not already carry that header, so a
+    // custom header with origin rules takes precedence. The header itself
+    // cannot be removed (M142 deleted the allow-list API), so this hides the
+    // app identity without inventing one.
+    implementation("androidx.webkit:webkit:1.15.0")
 
     // Drag-to-reorder for LazyColumn
     implementation("sh.calvin.reorderable:reorderable:2.4.0")

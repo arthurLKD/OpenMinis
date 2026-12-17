@@ -148,7 +148,7 @@ class BrowserUseManager(
             // default UA) can be cached on this manager below instead of being
             // re-read later — that getter can initialise the WebView provider
             // and is flagged UiThread.
-            val signal = BrowserSignalSetup.apply(webView, profile, customUA)
+            val signal = BrowserSignalSetup.apply(webView, profile, customUA) { webView.url }
             // T-android-webview-v3-port: enable first- + third-party cookies.
             // WebView ships with third-party cookies disabled by default; that
             // breaks hCaptcha / Turnstile / reCAPTCHA flows where the
@@ -2157,7 +2157,7 @@ class BrowserUseManager(
         // header). Non-fatal: BrowserSignalSetup swallows provider gaps.
         // Refresh the cached engine UA too: this is the CUSTOM path, and a
         // stale cache would make the Settings sheet describe the wrong string.
-        engineUserAgent = BrowserSignalSetup.apply(webView, profile, customUA).engineUserAgent
+        engineUserAgent = BrowserSignalSetup.apply(webView, profile, customUA) { webView.url }.engineUserAgent
         applyViewport()
         if (_currentURL.value.isNotEmpty()) {
             webView.reload()
@@ -2250,12 +2250,12 @@ class BrowserUseManager(
         // crash with "A WebView method was called on thread 'worker-N'".
         val signal = withContext(Dispatchers.Main) {
             // [T-browser-p02-ua-honesty] The UA string alone is not the whole
-            // signal: this call moves the UA, empties the X-Requested-With
-            // allow-list and keeps UA-CH's mobile flag in step in ONE place,
+            // signal: this call moves the UA, replaces the X-Requested-With
+            // app id and keeps UA-CH's mobile flag in step in ONE place,
             // so a switch can't leave the tab contradicting itself. It
             // returns what actually happened (the androidx.webkit pieces are
             // feature-gated and never fatal), which the result text reports.
-            BrowserSignalSetup.apply(webView, newProfile, null).also {
+            BrowserSignalSetup.apply(webView, newProfile, null) { webView.url }.also {
                 val (vw, vh) = viewportOverride() ?: newProfile.viewportSize
                 applyViewport(vw, vh)
                 val oldUrl = _currentURL.value

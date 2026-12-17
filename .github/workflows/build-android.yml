@@ -121,6 +121,7 @@ jobs:
             --tests '*BrowserJSErrorDetailTest*' \
             --tests '*BrowserSetViewportSerialTest*' \
             --tests '*BrowserRafStallTest*' \
+            --tests '*BrowserXrwValueTest*' \
             --tests '*BrowserTabOwnershipTest*' \
             --tests '*BrowserTabPoolRegistryTest*' \
             --tests '*BrowserTabPoolCollectableTest*' \
