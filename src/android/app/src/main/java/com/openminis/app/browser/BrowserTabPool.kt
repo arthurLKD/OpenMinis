@@ -213,6 +213,16 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
     fun takeOverFromUI() {
         if (_takeoverActive.value) return
         _takeoverActive.value = true
+        // [P03-android-browser-surface] The browser is the user's from here:
+        // no private surface may stay attached to a WebView they are about to
+        // use, and none is re-bound for actions the agent already queued (the
+        // takeover flag reaches the manager through surfaceContext).
+        for (tab in _tabs.value) {
+            tab.manager.setSurfaceTakeover(true)
+            BrowserRenderSurface.abandonForWebView(
+                tab.manager.webView, BrowserSurfacePolicy.Stop.TAKEOVER, "user takeover",
+            )
+        }
         // Idle tabs held only by the implicit-tab grace window are the user's
         // now; a tab whose action is still running keeps inUse until it returns.
         var released = 0
@@ -232,6 +242,10 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
     fun handBackFromUI() {
         if (!_takeoverActive.value) return
         _takeoverActive.value = false
+        // [P03-android-browser-surface] The next action may bind again.
+        for (tab in _tabs.value) {
+            tab.manager.setSurfaceTakeover(false)
+        }
         Log.i(TAG, "[takeover] handed back to the agent")
     }
 
@@ -425,6 +439,18 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
         // no unregister call site is required when a chat's ViewModel is
         // cleared; the pool simply stops being counted once collected.
         BrowserTabPoolRegistry.register(this)
+
+        // [P03-android-browser-surface] Track the app's foreground state from
+        // the start, so the private render surface is only ever built while an
+        // Activity is started (an off-screen display in the background is
+        // battery for nothing, and API 33+ discourages background windows).
+        runCatching {
+            BrowserRenderSurface.install(
+                context,
+                appForegroundNow = (context.applicationContext as? com.openminis.app.MinisApp)
+                    ?.isAppForeground() ?: true,
+            )
+        }
 
         // Start idle tab eviction timer (60-second interval, matching iOS)
         evictionJob = startEvictionLoop(evictionScope, java.lang.ref.WeakReference(this))
@@ -1313,6 +1339,13 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
         manager.onCloseWindow = { handleCloseWindow(manager) }
         wireDownloadHandlers(manager)
 
+        // [P03-android-browser-surface] A tab id is what the private render
+        // surface binds for; it also needs this pool's takeover state at the
+        // moment an action starts. Without a usable context the manager never
+        // builds a surface, which is the correct behaviour for a pool-less
+        // manager.
+        manager.setSurfaceContext(id)
+        manager.setSurfaceTakeover(_takeoverActive.value)
         val tab = Tab(id = id, manager = manager)
         tabs.add(tab)
         _tabs.value = tabs.toList()
@@ -1792,6 +1825,13 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
         tab.inUseGraceJob?.cancel()
         tab.inUseGraceJob = null
         tabLocks.remove(tab.id)
+        // [P03-android-browser-surface] Detach from the private display BEFORE
+        // the WebView is destroyed: a destroyed WebView still parented to a
+        // Presentation is a leaked window, and `destroy()` on an attached
+        // WebView is the crash this ordering avoids.
+        BrowserRenderSurface.abandonForWebView(
+            tab.manager.webView, BrowserSurfacePolicy.Stop.TAB_GONE, "tab ${tab.id} released",
+        )
         try {
             val webView = tab.manager.webView
             webView.stopLoading()

@@ -234,13 +234,144 @@ class BrowserUseManager(
     private var watchers = 0
     private var mediaScriptHandler: androidx.webkit.ScriptHandler? = null
 
+    // ── Private render surface  [P03-android-browser-surface] ───────────────
+    // While an agent action drives a tab nobody is watching, the WebView is
+    // attached to a PRIVATE virtual display (BrowserRenderSurface) so Chromium
+    // composites frames and the page's own rAF/timers advance. The pool owns
+    // the surface's lifetime; the manager only knows which tab it is, and
+    // reports it as a status line. Crucially this does NOT touch [watchers]:
+    // isUserWatching stays false, so the media script keeps the tab silent —
+    // a real surface is exactly the thing that could make a page audible.
+
+    /**
+     * Surface stop reasons that need no explanation on a result: idle (no
+     * action), capture (folded for a screenshot) and null (never bound).
+     * Everything else is a refusal the model should know about.
+     */
+    private val benignStops = setOf(
+        null,
+        BrowserSurfacePolicy.Stop.IDLE,
+        BrowserSurfacePolicy.Stop.CAPTURE,
+    )
+
+    /** Tab id + takeover state handed in by the pool. NONE = no surface. */
+    private var surfaceContext: BrowserSurfacePolicy.Context = BrowserSurfacePolicy.Context.NONE
+
+    /** Called by [BrowserTabPool] when this tab is created. */
+    fun setSurfaceContext(tabId: Int) {
+        surfaceContext = BrowserSurfacePolicy.Context(tabId = tabId, takeover = surfaceContext.takeover)
+    }
+
+    /** Called by [BrowserTabPool] on Takeover / Hand Back. */
+    fun setSurfaceTakeover(takeover: Boolean) {
+        surfaceContext = surfaceContext.copy(takeover = takeover)
+    }
+
+    /** True while this tab's WebView is attached to the private surface. */
+    @Volatile
+    var surfaceAttached: Boolean = false
+        private set
+
+    /**
+     * True while a frame from the private surface has been seen, i.e. Chromium
+     * really composited this page off-screen. Read by the action result so a
+     * model (and the log) can tell "the surface worked" from "the ROM refused
+     * it" instead of guessing why a challenge timer did not tick.
+     */
+    val surfaceStatusLine: String
+        get() = BrowserRenderSurface.statusLine()
+
+    /** Physical px the surface should be built at, from the applied CSS viewport. */
+    fun surfaceSizePx(): Pair<Int, Int> {
+        val (w, h) = lastAppliedViewport ?: currentProfile.viewportSize
+        val density = webView.resources.displayMetrics.density
+        return BrowserSurfacePolicy.surfaceSize(w, h, density)
+    }
+
+    /**
+     * Bind the private surface for this tab while an action runs. No-op when
+     * the manager has no tab context, when a human is watching this tab, or
+     * when the policy refuses — every refusal is recorded and reported, never
+     * faked.
+     */
+    suspend fun beginRenderSurface() {
+        if (isUserWatching) {
+            // Belt and braces: the pool checks this too, but a watcher can be
+            // added between its check and this call.
+            BrowserRenderSurface.abandonForWebView(
+                webView, BrowserSurfacePolicy.Stop.USER_VISIBLE, "user is watching this tab",
+            )
+            surfaceAttached = false
+            return
+        }
+        val ctx = surfaceContext
+        if (!ctx.usable) return
+        // [P03-android-browser-surface] Arbitration: a person holding this
+        // WebView outranks the surface (run headless, never take it), and a
+        // surface already on this view is simply kept.
+        val holder = if (BrowserRenderSurface.status().tabId == ctx.tabId &&
+            BrowserRenderSurface.status().attached
+        ) BrowserWebViewLease.Holder.SURFACE else BrowserWebViewLease.Holder.FREE
+        when (BrowserWebViewLease.actionStep(holder, userVisible = isUserWatching)) {
+            BrowserWebViewLease.ActionStep.RUN_USER_HELD -> {
+                surfaceAttached = false
+                return
+            }
+            BrowserWebViewLease.ActionStep.RUN_WITHOUT_SURFACE -> {
+                Log.i(TAG, "render surface skipped: a capture holds this WebView")
+                surfaceAttached = false
+                return
+            }
+            else -> Unit
+        }
+        val (w, h) = surfaceSizePx()
+        surfaceAttached = BrowserRenderSurface.begin(
+            tabId = ctx.tabId,
+            webView = webView,
+            widthPx = w,
+            heightPx = h,
+            actionRunning = true,
+            userVisible = isUserWatching,
+            takeover = ctx.takeover,
+        )
+    }
+
+    /** The action returned: hold the surface for the policy's grace window. */
+    fun endRenderSurface() {
+        val ctx = surfaceContext
+        if (!ctx.usable) return
+        BrowserRenderSurface.end(ctx.tabId)
+        surfaceAttached = false
+    }
+
+    /** Release this tab's surface now (tab close, teardown, rebuild, takeover). */
+    fun releaseRenderSurface(reason: String) {
+        val ctx = surfaceContext
+        if (!ctx.usable) return
+        BrowserRenderSurface.abandonForWebView(webView, BrowserSurfacePolicy.Stop.TAB_GONE, reason)
+        surfaceAttached = false
+    }
+
+
+
     /** True while at least one visible host shows this tab. */
     val isUserWatching: Boolean get() = watchers > 0
 
-    /** A visible host started showing this tab. */
+    /**
+     * A visible host started showing this tab.
+     *
+     * [P03-android-browser-surface] This is also where the private render
+     * surface gets out of the way: the sheet (or full screen) is about to
+     * re-parent this WebView into its own container, and the agent must never
+     * hold a WebView a person can see. Released here, synchronously posted to
+     * the main thread, before the media state flips.
+     */
     fun addWatcher() {
         watchers++
-        if (watchers == 1) applyMediaState("watched")
+        if (watchers == 1) {
+            releaseRenderSurface("a human host is showing this tab")
+            applyMediaState("watched")
+        }
     }
 
     /** A visible host stopped showing this tab (also on app pause / dispose). */
@@ -1037,7 +1168,46 @@ class BrowserUseManager(
      * its minis:// URL, never by its synthetic https origin.
      */
     suspend fun execute(input: BrowserActionInput): BrowserActionResult {
-        val result = executeAction(input)
+        // [P03-android-browser-surface] Give a tab nobody is looking at a real
+        // (private, off-screen) render surface for the length of this action,
+        // so Chromium's compositor keeps producing frames and the page's own
+        // requestAnimationFrame / CSS animation / timer-driven work advances —
+        // without faking visibility, and without touching [watchers] (the tab
+        // stays muted: isUserWatching must not become true because a machine
+        // is watching).
+        //
+        // Screenshots are excluded: HeadlessRenderHost needs the WebView FREE
+        // (`webView.parent != null` makes it return null), and its own capture
+        // path detaches it anyway. Binding here would only add a
+        // bind/release cycle per screenshot.
+        if (input.action != BrowserAction.SCREENSHOT) beginRenderSurface()
+        val result = try {
+            val r = executeAction(input)
+            // [P03-android-browser-surface] Tell the model what the surface
+            // did, for the actions whose success depends on the page being
+            // able to animate. Only when it is attached (so a challenge timer
+            // ticking is explainable) or when it was refused (so "the page did
+            // not advance" is not silently presented as success).
+            val st = BrowserRenderSurface.status()
+            val note = when {
+                // A refusal is always reported: it is the case where the page
+                // may legitimately not advance, and the model must not read
+                // that as "the step completed".
+                st.disabled != null || st.lastStop !in benignStops ->
+                    BrowserSurfacePolicy.refusalNote(st.lastStop, st.lastReason)
+                // "It is attached" is only worth saying where the model's next
+                // move depends on the page having animated.
+                st.attached && input.action == BrowserAction.WAIT_FOR_DOM_STABLE ->
+                    BrowserSurfacePolicy.actionNote(true, null, null)
+                else -> null
+            }
+            if (note == null) r
+            else r.copy(text = r.text + (if (r.text.endsWith("\n")) "" else "\n") + "  " + note)
+        } finally {
+            // Also runs on cancellation (the action deadline / the CLI's own
+            // timeout), so an abandoned action never leaves a surface attached.
+            endRenderSurface()
+        }
         val text = MinisWebOrigin.displayText(result.text)
         val page = result.pageURL?.let(MinisWebOrigin::displayText)
         return if (text == result.text && page == result.pageURL) result else result.copy(text = text, pageURL = page)
@@ -1491,7 +1661,35 @@ class BrowserUseManager(
                 webView.layout(0, 0, targetW, targetH)
                 w = targetW; h = targetH
             }
-            if (gpu) HeadlessRenderHost.capture(webView, w, h)?.let { return@withContext it }
+            if (gpu) {
+                // [P03-android-browser-surface] The host refuses an attached
+                // WebView, and would re-parent a view this tab's surface
+                // holds. Fold the surface first: the capture keeps its GPU
+                // path, and the next action re-binds.
+                // [P03-android-browser-surface] Who holds the WebView, per the
+                // lease: a surface on THIS view is released first (otherwise
+                // the host refuses it and the capture silently degrades); a
+                // surface on another tab's view is left alone.
+                val st = BrowserRenderSurface.status()
+                // A surface on ANOTHER tab's WebView does not block this
+                // capture (the host only refuses an attached view, and that
+                // one is not this view).
+                val boundIsThisTab = st.attached && st.tabId != null && st.tabId == surfaceContext.tabId
+                val holder = if (st.attached) {
+                    BrowserWebViewLease.Holder.SURFACE
+                } else {
+                    BrowserWebViewLease.Holder.FREE
+                }
+                if (BrowserWebViewLease.captureStep(holder, boundWebViewIsTarget = boundIsThisTab) ==
+                    BrowserWebViewLease.CaptureStep.RELEASE_SURFACE_THEN_CAPTURE
+                ) {
+                    if (BrowserRenderSurface.withholdForCapture(webView)) {
+                        surfaceAttached = false
+                        Log.i(TAG, "render surface folded for a GPU capture")
+                    }
+                }
+                HeadlessRenderHost.capture(webView, w, h)?.let { return@withContext it }
+            }
             // [FIX-261114-22] The view is as large as the page; the bitmap is
             // what the budget allows. The last guard covers a view that came
             // out larger than planned.
@@ -1948,6 +2146,17 @@ class BrowserUseManager(
      * — mirrors iOS `BrowserUseManager.setViewport(width:height:...)`.
      */
     fun applyViewport(cssWidth: Int, cssHeight: Int) {
+        // [P03-android-browser-surface] A manual measure/layout only sticks
+        // while nothing else lays this view out; the surface's FrameLayout
+        // would force the old size back on its next layout pass. Let go of the
+        // surface so the new viewport really applies; the next action binds at
+        // the new size.
+        if (surfaceAttached) {
+            BrowserRenderSurface.abandonForWebView(
+                webView, BrowserSurfacePolicy.Stop.VIEWPORT, "viewport changed to ${cssWidth}x$cssHeight",
+            )
+            surfaceAttached = false
+        }
         val density = webView.resources.displayMetrics.density
         val w = ((cssWidth * density).toInt()).coerceAtLeast(1)
         val h = ((cssHeight * density).toInt()).coerceAtLeast(1)

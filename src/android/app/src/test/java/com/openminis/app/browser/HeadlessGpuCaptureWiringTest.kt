@@ -27,8 +27,13 @@ class HeadlessGpuCaptureWiringTest {
         assertTrue(manager.contains("suspend fun captureLiveSnapshot(): Bitmap? = captureWebViewBitmap()"))
         assertTrue(
             "a GPU miss falls through to the software draw",
-            manager.contains("if (gpu) HeadlessRenderHost.capture(webView, w, h)?.let { return@withContext it }"),
+            manager.contains("HeadlessRenderHost.capture(webView, w, h)?.let { return@withContext it }"),
         )
+        // [P03-android-browser-surface] The capture first folds this tab's
+        // private render surface: the host refuses an attached WebView, so
+        // without this the GPU path would silently degrade whenever an action
+        // had a surface bound.
+        assertTrue(manager.contains("BrowserRenderSurface.withholdForCapture(webView)"))
     }
 
     @Test
