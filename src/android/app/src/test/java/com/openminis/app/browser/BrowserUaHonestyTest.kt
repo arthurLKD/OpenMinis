@@ -218,4 +218,89 @@ class BrowserUaHonestyTest {
         assertTrue(sheet.contains("WebSettings.getDefaultUserAgent(context)"))
         assertTrue(sheet.contains("BrowserUaPolicy.plan(profile, customUA, engineUA)"))
     }
+
+    @Test
+    fun `the settings sheet never reads the engine UA synchronously on the first frame`() {
+        val sheet = ProductionSources.read("ui/browser/BrowserSettingsSheet.kt")
+        // Brace-counted extraction (indentation alone crosses into the next
+        // lambda: single-line remember{} blocks close on their own line).
+        fun lambdaAt(marker: String): List<String> {
+            val out = mutableListOf<String>()
+            var i = sheet.indexOf(marker)
+            while (i >= 0) {
+                var depth = 0
+                var j = sheet.indexOf('{', i)
+                val start = j
+                while (j < sheet.length) {
+                    if (sheet[j] == '{') depth++
+                    if (sheet[j] == '}') { depth--; if (depth == 0) break }
+                    j++
+                }
+                if (start in 0 until j) out += sheet.substring(start, j + 1)
+                i = sheet.indexOf(marker, j + 1)
+            }
+            return out
+        }
+        val rememberBodies = lambdaAt("remember {")
+        assertTrue("expected remember blocks in the sheet", rememberBodies.isNotEmpty())
+        for (body in rememberBodies) {
+            assertFalse("remember{} must not call the WebSettings UA getter", body.contains("WebSettings.getDefaultUserAgent"))
+            assertFalse("remember{} must not construct a WebView", body.contains("WebView(ctx)") || body.contains("WebView(context)"))
+        }
+        // The deferred read exists, is main-thread bound, and cannot throw.
+        val effects = lambdaAt("LaunchedEffect(Unit) {")
+        assertTrue("expected a LaunchedEffect block", effects.isNotEmpty())
+        val effect = effects.first { it.contains("WebSettings.getDefaultUserAgent") }
+        assertTrue("read must be dispatched to the main thread", effect.contains("withContext(Dispatchers.Main)"))
+        assertTrue("a provider failure must not take the sheet down", effect.contains("runCatching"))
+        // And it must be skipped entirely when a live tab already knows the UA.
+        assertTrue(effect, effect.contains("if (engineDefaultUA == null)"))
+    }
+
+    @Test
+    fun `a live tab hands the settings sheet its already-read engine UA`() {
+        // The value is captured ONCE, on the main thread, at tab creation — the
+        // one point where the getter is guaranteed to be legal — and served from
+        // the manager afterwards, so neither UI nor tool paths re-read it.
+        val manager = ProductionSources.read("browser/BrowserUseManager.kt")
+        assertTrue(manager.contains("engineUserAgent = configureWebView(webView, profile).engineUserAgent"))
+        val prop = manager.substringAfter("var engineUserAgent: String? = null").substringBefore("private set")
+        assertTrue("the cache must be read-only outside the class", prop.trim().isEmpty())
+        // The pool builds tabs on the main thread; that is what makes the
+        // capture above thread-legal.
+        val pool = ProductionSources.read("browser/BrowserTabPool.kt")
+        assertTrue(pool.contains("private suspend fun acquireTab("))
+        assertTrue("createTab must stay reachable only from main-dispatched paths",
+            pool.contains("): Tab? = withContext(Dispatchers.Main) {"))
+
+        val sheet = ProductionSources.read("ui/browser/BrowserSettingsSheet.kt")
+        assertTrue("the sheet prefers the cached live value",
+            sheet.contains("tabPool.tabs.value.firstNotNullOfOrNull { it.manager.engineUserAgent }"))
+    }
+
+    @Test
+    fun `the pure policy carries no Android types, and the android side is isolated`() {
+        // BrowserUaPolicy must stay JVM-testable: if it ever imports android.*
+        // the behaviour tests above stop being runnable without a device, and
+        // the "shim" that compiles it locally would silently stand in for the
+        // real framework. Guard the boundary instead of trusting convention.
+        val policy = ProductionSources.read("browser/BrowserUaPolicy.kt")
+        for (bad in listOf("import android.", "android.webkit", "android.content", "androidx.webkit")) {
+            assertFalse("BrowserUaPolicy must not reference $bad", policy.contains(bad))
+        }
+        assertTrue("policy must have no imports at all", !policy.lines().any { it.trimStart().startsWith("import ") })
+        // The single Android bridge is BrowserSignalSetup, and it is the only
+        // place that may touch androidx.webkit.
+        val setup = ProductionSources.read("browser/BrowserSignalSetup.kt")
+        assertTrue(setup.contains("import androidx.webkit.WebSettingsCompat"))
+        for (rel in listOf(
+            "browser/BrowserUseManager.kt",
+            "browser/BrowserTabPool.kt",
+            "ui/browser/BrowserSettingsSheet.kt",
+            "browser/BrowserAction.kt",
+        )) {
+            assertFalse("$rel must not call WebSettingsCompat directly",
+                ProductionSources.read(rel).contains("WebSettingsCompat."))
+        }
+    }
 }

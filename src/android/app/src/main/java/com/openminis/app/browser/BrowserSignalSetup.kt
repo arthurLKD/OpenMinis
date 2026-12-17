@@ -43,6 +43,18 @@ object BrowserSignalSetup {
         val metadataAligned: Boolean,
         /** Machine-readable reasons for anything that could not be applied. */
         val notes: List<String> = emptyList(),
+        /**
+         * [T-browser-p02-ua-honesty] The engine's own default UA as read during
+         * this apply, or null when it could not be read.
+         *
+         * Carried out so a caller can cache it once (BrowserUseManager.
+         * engineUserAgent) instead of every consumer — including UI — calling
+         * `WebSettings.getDefaultUserAgent` itself. That getter can initialise
+         * the WebView provider and is flagged UiThread; this value was read on
+         * the main thread inside [apply], which every caller already dispatches
+         * onto.
+         */
+        val engineUserAgent: String? = null,
     ) {
         /** One line for a tool result / settings subtitle. */
         fun summary(): String = buildString {
@@ -134,6 +146,7 @@ object BrowserSignalSetup {
             requestedWithSuppressed = suppressed,
             metadataAligned = aligned,
             notes = notes,
+            engineUserAgent = engineUa,
         )
         Log.i(TAG, "apply profile=${profile.value} profileSource=${plan.source.label} notes=$notes")
         return report

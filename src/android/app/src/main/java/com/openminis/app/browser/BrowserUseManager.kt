@@ -110,7 +110,7 @@ class BrowserUseManager(
         private const val MAX_DOM_STABLE_TIMEOUT_MS = 60_000
 
         @SuppressLint("SetJavaScriptEnabled")
-        fun configureWebView(webView: WebView, profile: UserAgentProfile, customUA: String? = null) {
+        fun configureWebView(webView: WebView, profile: UserAgentProfile, customUA: String? = null): BrowserSignalSetup.Report {
             // [T-android-browser-blank] The browser lives inside a Material3
             // ModalBottomSheet, which hosts content in its own secondary
             // window. On some OEM GPUs the WebView's hardware draw functor
@@ -143,7 +143,12 @@ class BrowserUseManager(
             // Lives outside the `settings.apply {}` block because it also
             // touches WebSettingsCompat + androidx.webkit feature checks, and
             // it is the same call every UA switch re-runs.
-            BrowserSignalSetup.apply(webView, profile, customUA)
+            //
+            // Kept as a local so the read result (including the engine's own
+            // default UA) can be cached on this manager below instead of being
+            // re-read later — that getter can initialise the WebView provider
+            // and is flagged UiThread.
+            val signal = BrowserSignalSetup.apply(webView, profile, customUA)
             // T-android-webview-v3-port: enable first- + third-party cookies.
             // WebView ships with third-party cookies disabled by default; that
             // breaks hCaptcha / Turnstile / reCAPTCHA flows where the
@@ -158,6 +163,7 @@ class BrowserUseManager(
                 setAcceptCookie(true)
                 setAcceptThirdPartyCookies(webView, true)
             }
+            return signal
         }
     }
 
@@ -188,6 +194,21 @@ class BrowserUseManager(
     // selected tab's mode, which set_user_agent can make differ from the default.
     private val _profile = MutableStateFlow(profile)
     val profileFlow: StateFlow<UserAgentProfile> = _profile.asStateFlow()
+
+    /**
+     * [T-browser-p02-ua-honesty] The engine's default UA as read for THIS tab
+     * when it was created, or null if the read failed.
+     *
+     * Cached deliberately: `WebSettings.getDefaultUserAgent` can initialise
+     * the WebView provider and is flagged UiThread, so it is read exactly once
+     * — on the main thread, during tab creation (see
+     * [BrowserSignalSetup.apply], which this class' init already runs inside
+     * the pool's main-thread dispatch) — and then served from here. That lets
+     * the Browser Settings sheet show the real string WITHOUT calling the
+     * getter itself on its first composition frame.
+     */
+    var engineUserAgent: String? = null
+        private set
     private var currentProfile: UserAgentProfile
         get() = _profile.value
         set(value) { _profile.value = value }
@@ -370,7 +391,12 @@ class BrowserUseManager(
     }
 
     init {
-        configureWebView(webView, profile)
+        // [T-browser-p02-ua-honesty] Cache the engine UA this configure read.
+        // The tab is built on the main thread (BrowserTabPool.createTab), which
+        // is the thread the getter requires, so this is the one safe place to
+        // capture it; everything else (UI, tool results) reuses the value
+        // instead of calling WebSettings.getDefaultUserAgent again.
+        engineUserAgent = configureWebView(webView, profile).engineUserAgent
         webView.addJavascriptInterface(jsBridge, "__minis__")
         setupWebViewClient()
         setupWebChromeClient()
@@ -1715,7 +1741,9 @@ class BrowserUseManager(
         // in Browser Settings can never leave the tab half-reconfigured (a
         // desktop UA still advertising mobile=true, or a stale app-id
         // header). Non-fatal: BrowserSignalSetup swallows provider gaps.
-        BrowserSignalSetup.apply(webView, profile, customUA)
+        // Refresh the cached engine UA too: this is the CUSTOM path, and a
+        // stale cache would make the Settings sheet describe the wrong string.
+        engineUserAgent = BrowserSignalSetup.apply(webView, profile, customUA).engineUserAgent
         applyViewport()
         if (_currentURL.value.isNotEmpty()) {
             webView.reload()

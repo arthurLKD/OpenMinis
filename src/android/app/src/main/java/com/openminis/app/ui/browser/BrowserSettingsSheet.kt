@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,11 +81,27 @@ fun BrowserSettingsSheet(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("browser_prefs", android.content.Context.MODE_PRIVATE) }
     // [T-browser-p02-ua-honesty] The UA subtitles must show what the tab will
-    // really send, not a hardcoded string. The mobile slot is the installed
-    // WebView's own UA (real device + real engine version) and the desktop
-    // slot is derived from it, so this is read once from the engine here.
-    val engineDefaultUA = remember {
-        runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }.getOrNull()
+    // really send, not a hardcoded string — but reading it from the engine
+    // must NOT happen synchronously in the first composition:
+    // WebSettings.getDefaultUserAgent() can initialise the WebView provider
+    // (WebViewFactory), which is flagged UiThread and may be slow or throw on
+    // the very first call of the process. Doing that inside `remember {}` on
+    // the first frame would stall the sheet and, worst case, crash it.
+    //
+    // So: start from whatever a live tab already computed (that value was read
+    // on the main thread at tab creation, see BrowserUseManager.engineUserAgent)
+    // and otherwise let the label fall back to its existing placeholder. The
+    // real read is deferred until after the first frame, on the main thread,
+    // and is non-fatal.
+    var engineDefaultUA by remember {
+        mutableStateOf(tabPool.tabs.value.firstNotNullOfOrNull { it.manager.engineUserAgent })
+    }
+    LaunchedEffect(Unit) {
+        if (engineDefaultUA == null) {
+            engineDefaultUA = withContext(Dispatchers.Main) {
+                runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }.getOrNull()
+            }
+        }
     }
 
     var selectedProfile by remember {
