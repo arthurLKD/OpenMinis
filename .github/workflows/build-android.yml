@@ -93,6 +93,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
+            ~/.m2/repository/org/robolectric
           key: gradle-${{ runner.os }}-${{ hashFiles('src/android/gradle/wrapper/gradle-wrapper.properties', 'src/android/*.gradle*', 'src/android/gradle/libs.versions.toml') }}
           restore-keys: |
             gradle-${{ runner.os }}-
@@ -102,53 +103,7 @@ jobs:
         # A hung test used to wait for the 6h job ceiling. 20 minutes is far
         # above the observed runtime of the focused VDisplay test classes.
         timeout-minutes: 20
-        run: |
-          cd src/android
-          chmod +x gradlew
-          # --tests is a per-task option: Gradle binds it to the task name that
-          # immediately precedes it, and a second task name ends that binding.
-          # Listing one task here keeps the filter effective; add
-          # `--tests '<pattern>'` again after any further task name.
-          ./gradlew :app:testGithubReleaseUnitTest \
-            --tests '*VDisplay*' \
-            --tests '*OpenUIIntegrationContractTest*' \
-            --tests '*BrowserSnapshotTest*' \
-            --tests '*BrowserSnapshotJSTest*' \
-            --tests '*BrowserUaHonestyTest*' \
-            --tests '*BrowserUserAgentPerTabTest*' \
-            --tests '*BrowserSurfacePolicyTest*' \
-            --tests '*BrowserWebViewLeaseTest*' \
-            --tests '*BrowserJSErrorDetailTest*' \
-            --tests '*BrowserSetViewportSerialTest*' \
-            --tests '*BrowserRafStallTest*' \
-            --tests '*BrowserXrwValueTest*' \
-            --tests '*BrowserTabOwnershipTest*' \
-            --tests '*BrowserTabPoolRegistryTest*' \
-            --tests '*BrowserTabPoolCollectableTest*' \
-            --tests '*BrowserReleaseAllSemanticsTest*' \
-            --tests '*BrowserScreenshotScrollOffsetTest*' \
-            --tests '*BrowserActionGuardTest*' \
-            --tests '*BrowserNavigationTimeoutTest*' \
-            --tests '*BrowserPasswordRedactionTest*' \
-            --tests '*InterceptedDialogQueueTest*' \
-            --tests '*MinisWebOriginTest*' \
-            --tests '*ScreenshotPixelBudgetTest*' \
-            --tests '*SiteCookieCleanerTest*' \
-            --tests '*HeadlessSurfaceWiringTest*' \
-            --tests '*HeadlessGpuCaptureWiringTest*' \
-            --tests '*MinisResourceCacheRulesTest*' \
-            --tests '*ConfigReadableKeysTest*' \
-            --tests '*ChatConfigPrefsBindingTest*' \
-            --tests '*MarkdownHashLineTerminatesTest*' \
-            --tests '*MarkdownParserRegexHoistTest*' \
-            --tests '*AutoCompactOffAgainTest*' \
-            --tests '*SettingsSplitTest*' \
-            --tests '*OffloadKnownOptionsTest*' \
-            --tests '*A11yDisplayTest*' \
-            --tests '*A11yGestureTest*' \
-            --tests '*PermissionsPageLayoutTest*' \
-            --stacktrace
-          python3 ../../scripts/verify_vdisplay_test_results.py app/build/test-results/testGithubReleaseUnitTest
+        run: bash scripts/run_preview_unit_tests.sh
 
       - name: Upload unit test reports
         if: always()
