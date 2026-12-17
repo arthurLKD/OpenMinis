@@ -136,10 +136,15 @@ class BrowserSnapshotTest {
         assertFalse("snapshot must never fall through to auto screenshot", manager.substringAfter("BrowserAction.SNAPSHOT ->")
             .substringBefore("BrowserAction.FETCH ->").contains("attachSnapshot"))
         assertTrue(manager.contains("timeoutMs = BrowserSnapshotConfig.NATIVE_PROBE_DEADLINE_MS + BrowserActionGuard.JS_EVAL_TIMEOUT_MS"))
-        // An iframe finishing must not invalidate the page's top-level refs.
-        assertFalse(manager.contains("onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {\n                notePageStarted(url)\n            }\n\n            override fun onPageCommitVisible"))
+        // A top-level onPageStarted invalidates refs; an iframe completion stays
+        // scoped by URL and must not clear the top document's active snapshot.
+        assertTrue(manager.contains("override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {\n                notePageStarted(url)\n            }"))
         assertTrue(manager.substringAfter("override fun onPageFinished(view: WebView, url: String?) {")
-            .substringBefore("injectMediaScriptLate(view)").contains("notePageFinished(url, isForMainFrame = snapshotPageUrl != null"))
+            .substringBefore("injectMediaScriptLate(view)").contains("notePageFinished(url, isForMainFrame = snapshotPageUrl != null && snapshotPageUrl == url)"))
+        val finishAt = manager.indexOf("private fun notePageFinished(url: String?, isForMainFrame: Boolean) {")
+        assertTrue(finishAt >= 0)
+        val finish = manager.substring(finishAt, manager.indexOf("private val jsBridge", finishAt))
+        assertTrue(finish.contains("!snapshotInFlight"))
     }
 
     @Test
