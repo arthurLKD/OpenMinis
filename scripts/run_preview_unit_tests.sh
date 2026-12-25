@@ -33,6 +33,7 @@ VERIFIER="$HERE/verify_vdisplay_test_results.py"
 TESTS=(
   '*VDisplay*'
   '*ChatMessageTimeTest*'
+  '*UsageCapsuleLiveStampTest*'
   '*OpenUIIntegrationContractTest*'
   '*BrowserSnapshotTest*'
   '*BrowserSnapshotJSTest*'

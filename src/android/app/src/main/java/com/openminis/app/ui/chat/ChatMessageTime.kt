@@ -28,6 +28,9 @@ object ChatMessageTime {
     private val FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
 
+    /** Quiet secondary ink, softer than the reply's own text on dark themes. */
+    const val TIMESTAMP_INK_ALPHA: Float = 0.68f
+
     /**
      * Milliseconds since 1973-03-03. Anything smaller is not a millisecond
      * timestamp this app would have written (those are ~1.7e12 today).
@@ -69,7 +72,7 @@ internal fun ChatMessageTimestamp(epochMs: Long, alignEnd: Boolean) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = TIMESTAMP_INK_ALPHA),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Visible,
