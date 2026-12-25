@@ -249,13 +249,22 @@ class ChatMessageTimeTest {
         assertTrue(vm.contains("createdAtMs = userEntity.createdAt"))
         assertTrue(vm.contains("createdAtMs = drainedRow.createdAt"))
         assertTrue(vm.contains("createdAtMs = steerRow?.createdAt ?: System.currentTimeMillis()"))
-        assertEquals(4, Regex("createdAtMs = System\\.currentTimeMillis\\(\\)").findAll(vm).count())
+        // [T-chat-message-timestamp] A bubble created before its row exists
+        // must NOT be handed a local `now`: that clock would then disagree
+        // with `messages.created_at` after a reload. The reply bubble takes
+        // its clock from the row itself (persistAssistantTurn) — exactly the
+        // value toChatMessages() reads back — and a queued prompt bubble gets
+        // it when it is drained (drainedRow.createdAt).
+        assertEquals(0, Regex("createdAtMs = System\\.currentTimeMillis\\(\\)").findAll(vm).count())
         val streamWrites = vm.substringAfter("private fun updateAssistantMessage(")
             .substringBefore("private fun buildTurnParts(")
         assertFalse(streamWrites.contains("createdAtMs"))
         val persist = vm.substringAfter("private suspend fun persistAssistantTurn(")
             .substringBefore("@Deprecated")
         assertTrue(persist.contains("m.copy(tokenUsage = stampedUsage ?: m.tokenUsage, completedAt = entity.createdAt)"))
-        assertFalse(persist.contains("createdAtMs"))
+        assertTrue("the reply bubble's clock is the row's own time",
+            persist.contains("stamped.copy(createdAtMs = entity.createdAt)"))
+        assertTrue("a later tool turn must not move an existing clock",
+            persist.contains("if (stamped.createdAtMs > 0L) stamped"))
     }
 }

@@ -9743,7 +9743,6 @@ class ChatViewModel(
             attachmentUris = attachmentUris,
             isQueued = true,
             queuedPromptId = prompt.id,
-            createdAtMs = System.currentTimeMillis(),
         )
         _messages.value = _messages.value + chatMsg
         if (PromptAttachments.clearsComposer(ownsComposer)) clearAttachments()
@@ -9999,7 +9998,6 @@ class ChatViewModel(
                 isStreaming = true,
                 isAwaitingModelResponse = true,
                 thinkingLevel = _thinkingLevel.value,
-                createdAtMs = System.currentTimeMillis(),
             )
             _messages.value = _messages.value + queuedUserMsg + nextAssistantMsg
             // Note: ChatScreen's `lastUserAppendMs` (the trailing-row
@@ -12127,7 +12125,6 @@ class ChatViewModel(
                 id = assistantId, role = "assistant", content = "", isStreaming = true,
                 isAwaitingModelResponse = true,
                 thinkingLevel = turnThinkingLevel,
-                createdAtMs = System.currentTimeMillis(),
             )
         }
 
@@ -12526,7 +12523,6 @@ class ChatViewModel(
                             isStreaming = true,
                             isAwaitingModelResponse = true,
                             thinkingLevel = turnThinkingLevel,
-                            createdAtMs = System.currentTimeMillis(),
                         )
                     }
                     clearStreamFlushState(sealedId)
@@ -18106,7 +18102,20 @@ class ChatViewModel(
                 // used to assign a possibly-null value, so the capsule vanished
                 // live and came back after a reload. Same rule on both paths now.
                 _messages.value = _messages.value.map { m ->
-                    if (m.id == uiAssistantId) { hit = true; m.copy(tokenUsage = stampedUsage ?: m.tokenUsage, completedAt = entity.createdAt) } else m
+                    if (m.id == uiAssistantId) {
+                        hit = true
+                        m.copy(tokenUsage = stampedUsage ?: m.tokenUsage, completedAt = entity.createdAt)
+                            .let { stamped ->
+                                // [T-chat-message-timestamp] The clock under a reply
+                                // is the row's own time (messages.created_at), stamped
+                                // by the FIRST turn that lands and never moved by a
+                                // later tool turn. toChatMessages() reads the same
+                                // rows, so reopening the session cannot show a
+                                // different value than the live bubble did.
+                                if (stamped.createdAtMs > 0L) stamped
+                                else stamped.copy(createdAtMs = entity.createdAt)
+                            }
+                    } else m
                 }
                 // One line per turn. `hit=false` means the bubble id was not in
                 // the list — the exact silent failure this fix exists to end.
@@ -20025,9 +20034,19 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     contentParts = parts,
                 )
             )
+            val cancelledBubbleId = last.id
             cleanupPersistJob = viewModelScope.launch(Dispatchers.IO) {
                 val partsJson = buildAssistantPartsJson(parts)
-                chatRepository.appendMessage(activeSessionId, "assistant", partsJson)
+                val row = chatRepository.appendMessage(activeSessionId, "assistant", partsJson)
+                // [T-chat-message-timestamp] A stopped reply keeps the clock its
+                // row got, exactly as a reload would read it.
+                withContext(Dispatchers.Main) {
+                    _messages.value = _messages.value.map { m ->
+                        if (m.id == cancelledBubbleId && m.createdAtMs <= 0L) {
+                            m.copy(createdAtMs = row.createdAt)
+                        } else m
+                    }
+                }
             }
             // [T-android-group-pause-badge-restamp] A LIVE interruption just
             // happened: this is a real entry into the paused state, so the

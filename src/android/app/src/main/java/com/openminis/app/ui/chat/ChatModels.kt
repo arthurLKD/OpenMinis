@@ -205,11 +205,13 @@ data class ChatMessage(
     val tokenUsage: ChatTokenUsage? = null,
     val completedAt: Long? = null,
     /**
-     * Epoch millis for the line under this bubble. Persisted user and
-     * assistant rows copy `messages.created_at` (milliseconds). A live bubble
-     * with no row yet uses the instant it was created; streaming rewrites of
-     * the body must not change it. `0` draws nothing (system notices, and
-     * rows with no usable time) so the UI never shows 1970.
+     * Epoch millis for the line under this bubble — `messages.created_at` of
+     * the row this bubble stands for, and nothing else. A live bubble starts
+     * at `0` and takes the row's own time the moment that row lands
+     * (persistAssistantTurn / the cancel-persist path), so what the screen
+     * showed and what a reload reads back cannot disagree; streaming rewrites
+     * of the body never touch it. `0` draws nothing (system notices, and the
+     * pre-persist gap) so the UI never shows 1970.
      */
     val createdAtMs: Long = 0L,
 ) {
