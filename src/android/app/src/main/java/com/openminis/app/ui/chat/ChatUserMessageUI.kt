@@ -361,6 +361,7 @@ internal fun UserMessageBubble(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Spacer(modifier = Modifier.weight(1f).widthIn(min = if (userIcon.isEmpty()) 60.dp else 60.dp - UserAvatarMetrics.SLOT))
+        Column(horizontalAlignment = Alignment.End) {
         Box(
             modifier = Modifier
                 .widthIn(max = bubbleMaxWidth)
@@ -625,6 +626,10 @@ internal fun UserMessageBubble(
                     )
                 }
             }
+        }
+        // Outside the bubble fill and outside the long-press target, so the
+        // clock neither covers the text nor takes selection or the action menu.
+        ChatMessageTimestamp(epochMs = message.createdAtMs, alignEnd = true)
         }
         if (userIcon.isNotEmpty()) {
             // Centred on the first line of text, whatever the bubble's height

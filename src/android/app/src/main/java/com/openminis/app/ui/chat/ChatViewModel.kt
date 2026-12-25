@@ -9743,6 +9743,7 @@ class ChatViewModel(
             attachmentUris = attachmentUris,
             isQueued = true,
             queuedPromptId = prompt.id,
+            createdAtMs = System.currentTimeMillis(),
         )
         _messages.value = _messages.value + chatMsg
         if (PromptAttachments.clearsComposer(ownsComposer)) clearAttachments()
@@ -9989,6 +9990,7 @@ class ChatViewModel(
                 imageOriginalUris = prepared.imageOriginalUris,
                 attachmentNames = prepared.attachmentNames,
                 attachmentUris = prepared.nonImageUris,
+                createdAtMs = userEntity.createdAt,
             )
             val nextAssistantMsg = ChatMessage(
                 id = newAssistantId,
@@ -9997,6 +9999,7 @@ class ChatViewModel(
                 isStreaming = true,
                 isAwaitingModelResponse = true,
                 thinkingLevel = _thinkingLevel.value,
+                createdAtMs = System.currentTimeMillis(),
             )
             _messages.value = _messages.value + queuedUserMsg + nextAssistantMsg
             // Note: ChatScreen's `lastUserAppendMs` (the trailing-row
@@ -10095,7 +10098,12 @@ class ChatViewModel(
             // left the merged row, old text included, in the model's context).
             _messages.value = _messages.value.map { m ->
                 if (m.queuedPromptId != null && queuedIds.contains(m.queuedPromptId)) {
-                    m.copy(isQueued = false, queuedPromptId = null, sourceDbIds = listOf(drainedRow.id))
+                    m.copy(
+                        isQueued = false,
+                        queuedPromptId = null,
+                        sourceDbIds = listOf(drainedRow.id),
+                        createdAtMs = drainedRow.createdAt,
+                    )
                 } else m
             }
 
@@ -10605,6 +10613,7 @@ class ChatViewModel(
                 // ChatMessage.attachmentNames depends on.
                 attachmentNames = prepared.attachmentNames + (pasted?.uiNames ?: emptyList()),
                 attachmentUris = prepared.nonImageUris + (pasted?.uiUris ?: emptyList()),
+                createdAtMs = persistedUser.createdAt,
             )
             _messages.value = _messages.value + userMsg
             val imageParts = prepared.imageParts
@@ -12118,6 +12127,7 @@ class ChatViewModel(
                 id = assistantId, role = "assistant", content = "", isStreaming = true,
                 isAwaitingModelResponse = true,
                 thinkingLevel = turnThinkingLevel,
+                createdAtMs = System.currentTimeMillis(),
             )
         }
 
@@ -12380,6 +12390,7 @@ class ChatViewModel(
                         id = steerRow?.id ?: "steer_${System.currentTimeMillis()}",
                         role = "user",
                         content = note,
+                        createdAtMs = steerRow?.createdAt ?: System.currentTimeMillis(),
                     )
                     // Insert BEFORE the assistant bubble this turn streams into,
                     // not at the end. runAgentLoop appends that bubble before the
@@ -12515,6 +12526,7 @@ class ChatViewModel(
                             isStreaming = true,
                             isAwaitingModelResponse = true,
                             thinkingLevel = turnThinkingLevel,
+                            createdAtMs = System.currentTimeMillis(),
                         )
                     }
                     clearStreamFlushState(sealedId)
@@ -20661,6 +20673,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     ChatTokenUsage.parse(entity.tokenUsage)
                 } else null,
                 completedAt = if (entity.role == "assistant") entity.createdAt else null,
+                createdAtMs = if (entity.role == "user" || entity.role == "assistant") entity.createdAt else 0L,
                 // [T-error-persist-android] Restore the persisted terminal error
                 // so the inline error banner + Retry button survive a reload.
                 // Coalesce a blank value to null: the UI gate is `error?.let`, so
@@ -20714,6 +20727,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         // larger than any single request carried.
                         tokenUsage = msg.tokenUsage ?: prev.tokenUsage,
                         completedAt = msg.completedAt ?: prev.completedAt,
+                        // The bubble's clock is the first turn's, so a later
+                        // tool turn does not move the line under the reply.
+                        createdAtMs = if (prev.createdAtMs > 0L) prev.createdAtMs else msg.createdAtMs,
                     )
                 } else {
                     merged.add(msg)

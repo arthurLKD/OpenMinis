@@ -1701,6 +1701,10 @@ internal fun HelperTranscript(
                 is FlatChatItem.AssistantInfo -> FallbackInfoBlock(item.block)
                 is FlatChatItem.AssistantTyping -> TypingIndicator()
                 is FlatChatItem.AssistantError -> InlineErrorBanner(item.error)
+                is FlatChatItem.AssistantTimestamp -> ChatMessageTimestamp(
+                    epochMs = item.createdAtMs,
+                    alignEnd = false,
+                )
                 is FlatChatItem.AssistantUsage -> {
                     // Strip the "#n" the flattener appends to keep duplicate
                     // keys unique (ChatFlatItems dedupe): the toggle is keyed
