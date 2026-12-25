@@ -215,7 +215,10 @@ internal object PreviewTuckRule {
      * so a finished reply never tucked. iOS likewise walks back over empty rows.
      */
     fun tailItem(items: List<FlatChatItem>, usageShown: (String) -> Boolean): FlatChatItem? =
-        items.lastOrNull { it !is FlatChatItem.AssistantUsage || usageShown(it.messageId) }
+        items.lastOrNull {
+            it !is FlatChatItem.AssistantTimestamp &&
+                (it !is FlatChatItem.AssistantUsage || usageShown(it.messageId))
+        }
 
     /** The widest a tool capsule may be: short of the thumbnail, never unusable. */
     fun capsuleCap(thumbnailLeft: Dp): Dp = (thumbnailLeft - 40.dp).coerceAtLeast(96.dp)
@@ -300,6 +303,7 @@ internal fun FlatChatItem.tuckMessageId(): String? = when (this) {
     is FlatChatItem.AssistantInfo -> messageId
     is FlatChatItem.AssistantTyping -> messageId
     is FlatChatItem.AssistantError -> messageId
+    is FlatChatItem.AssistantTimestamp -> messageId
     is FlatChatItem.AssistantUsage -> messageId
     is FlatChatItem.AssistantLegacyContent -> messageId
     else -> null

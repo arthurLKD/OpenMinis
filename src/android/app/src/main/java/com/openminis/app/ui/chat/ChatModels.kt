@@ -204,6 +204,14 @@ data class ChatMessage(
     // only when usage is present.
     val tokenUsage: ChatTokenUsage? = null,
     val completedAt: Long? = null,
+    /**
+     * Epoch millis for the line under this bubble. Persisted user and
+     * assistant rows copy `messages.created_at` (milliseconds). A live bubble
+     * with no row yet uses the instant it was created; streaming rewrites of
+     * the body must not change it. `0` draws nothing (system notices, and
+     * rows with no usable time) so the UI never shows 1970.
+     */
+    val createdAtMs: Long = 0L,
 ) {
     /**
      * [T-bridge-message-ui-leak-android] True when this UI message is the

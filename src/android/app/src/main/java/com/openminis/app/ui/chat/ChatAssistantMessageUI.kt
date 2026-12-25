@@ -606,6 +606,8 @@ internal fun AssistantMessageView(
             InlineErrorBanner(error = message.error, onRetry = onRetry)
         }
 
+        ChatMessageTimestamp(epochMs = message.createdAtMs, alignEnd = false)
+
         // [T-android-usage-capsule-time] Last line of the turn, after the error
         // banner: the usage belongs to the run as a whole, including a run that
         // ended badly.

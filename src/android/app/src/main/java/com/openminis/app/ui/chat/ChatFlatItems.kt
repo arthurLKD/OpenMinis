@@ -526,6 +526,19 @@ internal sealed class FlatChatItem {
     }
 
     /**
+     * Local time under an assistant reply, outside the body. One per message:
+     * streaming, finished, failed, or cancelled. [createdAtMs] is the
+     * message's own clock and does not follow token updates.
+     */
+    data class AssistantTimestamp(
+        val messageId: String,
+        val createdAtMs: Long,
+    ) : FlatChatItem() {
+        override val key = "time:$messageId"
+        override val contentType = "time"
+    }
+
+    /**
      * [T-android-usage-capsule-time] Token usage + finish time for a completed
      * assistant turn. Emitted last so the flat path ends a turn exactly the way
      * AssistantMessageView does, keeping the two renderers in step.
@@ -768,6 +781,7 @@ internal fun buildFlatChatItems(
             is FlatChatItem.AssistantInfo -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantTyping -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantError -> item.copy(messageId = "${item.messageId}#$n")
+            is FlatChatItem.AssistantTimestamp -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantUsage -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantLegacyContent -> FlatChatItem.AssistantLegacyContent(
                 messageId = "${item.messageId}#$n",
@@ -829,7 +843,12 @@ internal fun buildFlatChatItems(
             // gap — back-to-back candidate / queued sends otherwise have no
             // AssistantHeader between them and visually merge.
             val prevIsUser = idx > 0 && messages[idx - 1].role == "user"
-            val above = out.lastOrNull { it !is FlatChatItem.AssistantUsage }
+            // A timestamp (and a hidden usage row) sits under the reply text.
+            // The blank the next user bubble compensates for is still the
+            // reply's own last line, not that meta row.
+            val above = out.lastOrNull {
+                it !is FlatChatItem.AssistantUsage && it !is FlatChatItem.AssistantTimestamp
+            }
             val replyBlank = when (above) {
                 is FlatChatItem.AssistantText -> replyBlankAboveBubbleDp(above.block.content)
                 is FlatChatItem.AssistantMarkdownBlock -> replyBlankAboveBubbleDp(above.rawText)
@@ -1078,6 +1097,13 @@ internal fun buildFlatChatItems(
         // Inline error banner
         message.error?.let {
             out.add(dedupe(FlatChatItem.AssistantError(message.id, it)))
+        }
+
+        // Under the reply, including a turn that is still streaming or that
+        // ended in an error. System notices are not bubbles. A missing or
+        // unusable clock draws nothing (never 1970).
+        if (!isSystem && ChatMessageTime.displayEpochMillis(message.createdAtMs) != null) {
+            out.add(dedupe(FlatChatItem.AssistantTimestamp(message.id, message.createdAtMs)))
         }
 
         // [T-android-usage-capsule-time] Usage capsule closes the turn. Gated on

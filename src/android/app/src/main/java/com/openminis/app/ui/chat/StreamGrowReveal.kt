@@ -120,6 +120,7 @@ internal fun FlatChatItem.growOwnerMessageId(): String? = when (this) {
     is FlatChatItem.AssistantInfo -> messageId
     is FlatChatItem.AssistantTyping -> messageId
     is FlatChatItem.AssistantError -> messageId
+    is FlatChatItem.AssistantTimestamp -> messageId
     is FlatChatItem.AssistantUsage -> messageId
     is FlatChatItem.AssistantLegacyContent -> messageId
 }?.substringBefore('#')

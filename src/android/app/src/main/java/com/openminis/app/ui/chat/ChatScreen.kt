@@ -4703,6 +4703,7 @@ fun ChatScreen(
                     is FlatChatItem.AssistantInfo -> false  // system rows never grayed
                     is FlatChatItem.AssistantTyping -> false
                     is FlatChatItem.AssistantError -> grayedMap[originalMessageId(messageId)] == true
+                    is FlatChatItem.AssistantTimestamp -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantUsage -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantLegacyContent -> grayedMap[originalMessageId(messageId)] == true
                 }
@@ -5587,6 +5588,10 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                            is FlatChatItem.AssistantTimestamp -> ChatMessageTimestamp(
+                                epochMs = item.createdAtMs,
+                                alignEnd = false,
+                            )
                             is FlatChatItem.AssistantError -> InlineErrorBanner(
                                 error = item.error,
                                 onRetry = {
