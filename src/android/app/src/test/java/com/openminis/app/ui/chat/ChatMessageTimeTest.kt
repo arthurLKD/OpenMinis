@@ -198,7 +198,7 @@ class ChatMessageTimeTest {
         val time = ProductionSources.read("ui/chat/ChatMessageTime.kt")
         assertTrue(time.contains("val zone = ZoneId.systemDefault()"))
         assertTrue(time.contains("DateTimeFormatter.ofPattern(\"yyyy-MM-dd HH:mm:ss\", Locale.US)"))
-        assertTrue(time.contains("color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = TIMESTAMP_INK_ALPHA)"))
+        assertTrue(time.contains("color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = ChatMessageTime.TIMESTAMP_INK_ALPHA)"))
         assertTrue(ChatMessageTime.TIMESTAMP_INK_ALPHA in 0.5f..0.8f)
         assertTrue(time.contains("style = MaterialTheme.typography.labelSmall"))
         assertTrue(time.contains("maxLines = 1"))

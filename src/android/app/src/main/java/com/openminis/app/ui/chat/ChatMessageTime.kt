@@ -72,7 +72,7 @@ internal fun ChatMessageTimestamp(epochMs: Long, alignEnd: Boolean) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = TIMESTAMP_INK_ALPHA),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = ChatMessageTime.TIMESTAMP_INK_ALPHA),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Visible,
