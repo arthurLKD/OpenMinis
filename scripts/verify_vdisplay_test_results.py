@@ -13,7 +13,7 @@ def verify(directory: Path) -> int:
         "VDisplayAccessibilityRoutingContractTest",
         "VDisplayFloatingOverlayMathTest", "VDisplayFloatingOverlayContractTest",
         "OpenUIIntegrationContractTest",
-        "ChatMessageTimeTest", "UsageCapsuleLiveStampTest",
+        "ChatMessageTimeTest", "UsageCapsuleLiveStampTest", "UsageFooterTest",
     }
     # [browser-p05] The agent browser suites have the same fail-closed contract as
     # the VDisplay ones: a class missing from the `--tests` list produces no XML at

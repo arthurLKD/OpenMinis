@@ -34,6 +34,7 @@ TESTS=(
   '*VDisplay*'
   '*ChatMessageTimeTest*'
   '*UsageCapsuleLiveStampTest*'
+  '*UsageFooterTest*'
   '*OpenUIIntegrationContractTest*'
   '*BrowserSnapshotTest*'
   '*BrowserSnapshotJSTest*'
