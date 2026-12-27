@@ -23,6 +23,7 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 
 /**
  * Offscreen frame sink for one virtual display. Owns an [ImageReader] whose
@@ -52,6 +53,8 @@ internal class FrameSink(width: Int, height: Int) {
 
     private val frameLock = Any()
     private var fullFrame: Bitmap? = null
+    // Pad buffer for a plane shorter than the bitmap. Frame thread only (processLatest); no extra lock.
+    private var scratch: ByteBuffer? = null
     private var hasFrame = false
     private var frameAtMs = 0L
     private var lastProcessedAt = 0L
@@ -172,7 +175,9 @@ internal class FrameSink(width: Int, height: Int) {
                     bmp = Bitmap.createBitmap(strideWidth, bufferHeight, Bitmap.Config.ARGB_8888)
                     fullFrame = bmp
                 }
-                bmp.copyPixelsFromBuffer(plane.buffer.rewind())
+                // Last row may omit stride padding, so the plane can be shorter than the bitmap.
+                // A direct copy throws and this frame would be discarded.
+                scratch = copyStridedFrame(bmp, plane.buffer, scratch)
                 hasFrame = true
                 frameAtMs = android.os.SystemClock.elapsedRealtime()
             }
@@ -187,6 +192,51 @@ internal class FrameSink(width: Int, height: Int) {
         const val TAG = "OpenMinisFrameSink"
         const val FRAME_INTERVAL_MS = 100L
     }
+}
+
+/**
+ * Bytes of direct scratch a strided copy needs.
+ *
+ * Returns 0 when [remaining] already covers [byteCount]. Otherwise returns
+ * [byteCount]: the buffer to allocate so the short plane can be padded out
+ * to the bitmap. Equality needs no pad; one byte short pads to the full size.
+ */
+internal fun stridedFramePadBytes(byteCount: Int, remaining: Int): Int =
+    if (remaining < byteCount) byteCount else 0
+
+/**
+ * Direct buffer of exactly [needed] bytes with [src] copied in at position 0.
+ * Reuses [scratch] when its capacity is already [needed]; otherwise allocates.
+ * [src] is consumed. The result is rewound for [Bitmap.copyPixelsFromBuffer].
+ */
+internal fun takeStridedScratch(src: ByteBuffer, needed: Int, scratch: ByteBuffer?): ByteBuffer {
+    val s = scratch?.takeIf { it.capacity() == needed } ?: ByteBuffer.allocateDirect(needed)
+    s.clear()
+    s.put(src)
+    s.rewind()
+    return s
+}
+
+/**
+ * Copy one RGBA_8888 ImageReader frame into [target] (allocated at the plane's
+ * row stride). The last row may have no padding, so [src] can be shorter than
+ * the bitmap: pad it first, or [Bitmap.copyPixelsFromBuffer] throws and the
+ * frame is dropped.
+ *
+ * [scratch] is the pad buffer from the previous short frame. Returns the buffer
+ * used this time (a new one, or the same [scratch]) for the caller to keep.
+ * When the plane is long enough, [scratch] is returned unchanged.
+ */
+internal fun copyStridedFrame(target: Bitmap, src: ByteBuffer, scratch: ByteBuffer?): ByteBuffer? {
+    src.rewind()
+    val needed = target.byteCount
+    if (src.remaining() < needed) {
+        val s = takeStridedScratch(src, stridedFramePadBytes(needed, src.remaining()), scratch)
+        target.copyPixelsFromBuffer(s)
+        return s
+    }
+    target.copyPixelsFromBuffer(src)
+    return scratch
 }
 
 /**

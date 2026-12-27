@@ -185,6 +185,8 @@ internal fun VDisplayShellServer.inject(event: InputEvent, displayId: Int, waitF
     // Defence in depth: display 0 is the user's real screen. Even a caller
     // mistake must not be able to register an event there.
     if (displayId <= Display.DEFAULT_DISPLAY) return false
+    // Own-group displays sleep with the main screen; wake before the event is delivered.
+    awake.beforeUse(displayId)
     return try {
         event.javaClass.getMethod("setDisplayId", Int::class.java).invoke(event, displayId)
         val manager = inputManager()
@@ -206,6 +208,7 @@ internal fun VDisplayShellServer.inject(event: InputEvent, displayId: Int, waitF
 @SuppressLint("PrivateApi")
 internal fun VDisplayShellServer.injectTo(event: InputEvent, displayId: Int, targetUid: Int): Boolean {
     if (displayId <= Display.DEFAULT_DISPLAY) return false
+    awake.beforeUse(displayId)
     return try {
         event.javaClass.getMethod("setDisplayId", Int::class.java).invoke(event, displayId)
         val manager = inputManager()

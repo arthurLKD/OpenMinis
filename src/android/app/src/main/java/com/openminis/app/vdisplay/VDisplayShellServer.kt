@@ -26,6 +26,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -222,20 +223,37 @@ internal class VDisplayShellServer(
     }.getOrNull()
 
     // ------------------------------------------------------------------
-    // Keep-awake: an OWN_DISPLAY_GROUP display has its own sleep timer and
-    // would stop compositing after the screen-off timeout; injected input
-    // does not count as user activity. Poke it every 4 s while it exists.
+    // Keep-awake: an OWN_DISPLAY_GROUP display has its own sleep timer.
+    // Injected input does not count as user activity, so poke it every 4 s
+    // while it exists. When the main screen is off the system also sleeps
+    // this group, and userActivity cannot wake it. Wake that group by
+    // display id. Never a display-less wake: that would light the main screen.
     // ------------------------------------------------------------------
 
+    /** IPowerManager, or null when the service cannot be reached. Shared by poke and wake. */
     @get:SuppressLint("PrivateApi")
-    private val userActivity: Pair<Any, Method>? by lazy {
+    private val powerService: Any? by lazy {
         runCatching {
             val binder = Class.forName("android.os.ServiceManager")
                 .getMethod("getService", String::class.java).invoke(null, "power")
-            val power = Class.forName("android.os.IPowerManager\$Stub")
+            Class.forName("android.os.IPowerManager\$Stub")
                 .getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)!!
+        }.onFailure { Log.w(TAG, "IPowerManager unavailable: ${it.message}") }.getOrNull()
+    }
+
+    /** Per-display userActivity, or null when this platform cannot poke one display. */
+    private val userActivity: Pair<Any, Method>? by lazy {
+        runCatching {
+            val power = powerService ?: error("no IPowerManager")
             power to (DisplayAwakeProbe.userActivityMethod(power.javaClass) ?: error("no per-display userActivity"))
         }.onFailure { Log.w(TAG, "display keep-awake unavailable: ${it.message}") }.getOrNull()
+    }
+
+    /** 5-arg wakeUpWithDisplayId, or null when the platform has no such method. */
+    private val wakeWithDisplay: Method? by lazy {
+        powerService?.let { DisplayWake.method(it.javaClass) }.also {
+            if (it == null) Log.i(TAG, "no wakeUpWithDisplayId; will not wake the main screen in its place")
+        }
     }
 
     private fun pokeDisplay(displayId: Int): Boolean {
@@ -249,14 +267,51 @@ internal class VDisplayShellServer(
         }
     }
 
-    private val awake by lazy {
+    /**
+     * Wake only the group of a virtual display this server created.
+     * Refuses the main screen and any foreign id. A missing or failing
+     * per-display wake returns false and does not light the main screen.
+     */
+    @SuppressLint("NewApi") // Context.getOpPackageName is API 29; this path runs on API 34+ own-group displays.
+    internal fun wakeOwnDisplay(displayId: Int): Boolean =
+        displayId > Display.DEFAULT_DISPLAY && ownDisplay(displayId) &&
+            DisplayWake.wake(
+                powerService,
+                wakeWithDisplay,
+                context.opPackageName,
+                SystemClock.uptimeMillis(),
+                displayId,
+            )
+
+    /**
+     * Whether the user's main screen is on, from DEFAULT_DISPLAY's own state.
+     * [PowerManager.isInteractive] is only the fallback when that state cannot
+     * be read: it is true when any display group is awake, including ours.
+     */
+    internal fun mainScreenOn(): Boolean {
+        val state = runCatching { displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.state }.getOrNull()
+        return mainDisplayIsOn(state) { mainScreenInteractiveFallback() }
+    }
+
+    private fun mainScreenInteractiveFallback(): Boolean = runCatching {
+        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
+    }.getOrDefault(false)
+
+    internal val awake by lazy {
         val timer = Executors.newSingleThreadScheduledExecutor {
             Thread(it, "openminis-display-awake").apply { isDaemon = true }
         }
-        DisplayAwake(::pokeDisplay) { r ->
-            val f = timer.scheduleWithFixedDelay(r, 0, DisplayAwake.PERIOD_MS, TimeUnit.MILLISECONDS)
-            return@DisplayAwake { f.cancel(false) }
-        }
+        DisplayAwake(
+            ::pokeDisplay,
+            { r ->
+                val f = timer.scheduleWithFixedDelay(r, 0, DisplayAwake.PERIOD_MS, TimeUnit.MILLISECONDS)
+                return@DisplayAwake { f.cancel(false) }
+            },
+            wake = ::wakeOwnDisplay,
+            mainOn = ::mainScreenOn,
+            now = SystemClock::uptimeMillis,
+            pause = SystemClock::sleep,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -390,32 +445,86 @@ internal class VDisplayShellServer(
 }
 
 /**
+ * Whether [state] from DEFAULT_DISPLAY counts as the main screen being on.
+ *
+ * ON, VR and ON_SUSPEND are on. OFF, DOZE and DOZE_SUSPEND are off even when
+ * some other display group is awake. Anything else (UNKNOWN, or a state we
+ * could not read) falls back to [interactive] — [PowerManager.isInteractive].
+ */
+internal fun mainDisplayIsOn(state: Int?, interactive: () -> Boolean): Boolean = when (state) {
+    Display.STATE_ON, Display.STATE_VR, Display.STATE_ON_SUSPEND -> true
+    Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND -> false
+    else -> interactive()
+}
+
+/**
  * Per-display keep-awake scheduler (adapted from Mika's DisplayAwake).
+ *
  * A display created with OWN_DISPLAY_GROUP forms its own display group with
  * its own sleep timer; injected input does not count as user activity, so
  * without poking it the group sleeps, compositing stops, screenshots freeze
  * and taps go nowhere. Report a per-display user activity every [PERIOD_MS].
+ *
+ * While the main screen is off the system sleeps this group too. userActivity
+ * cannot wake a group that is already asleep, and InputDispatcher then drops
+ * injected touches. Each tick calls [wake] for this display only, and
+ * [beforeUse] does the same before an inject or a launch, waiting [SETTLE_MS]
+ * the first time so the group can accept input. The main screen stays off.
+ * When [wake] cannot run it returns false and the poke-only behaviour remains.
  */
 internal class DisplayAwake(
     private val poke: (Int) -> Boolean,
     private val repeat: (Runnable) -> () -> Unit,
+    /** Wake this display's group only. False when that path does not exist. */
+    private val wake: (Int) -> Boolean = { false },
+    /** Whether DEFAULT_DISPLAY itself is on. */
+    private val mainOn: () -> Boolean = { true },
+    private val now: () -> Long = { 0L },
+    private val pause: (Long) -> Unit = {},
 ) {
     private val running = HashMap<Int, () -> Unit>()
+    /** First wake time of each display since the main screen turned off. Same lock as [running]. */
+    private val woken = HashMap<Int, Long>()
     @Volatile private var unavailable = false
 
     fun start(displayId: Int) {
         if (unavailable) return
-        val cancel = repeat(Runnable { if (!poke(displayId)) giveUp() })
+        val cancel = repeat(Runnable {
+            if (!mainOn()) wakeGroup(displayId) else synchronized(running) { woken.clear() }
+            if (!poke(displayId)) giveUp()
+        })
         synchronized(running) { running.put(displayId, cancel) }?.invoke()
         if (unavailable) stopAll()
     }
 
+    /**
+     * Call before injecting into [displayId] or launching onto it.
+     * No-op for the main screen and for displays this scheduler is not keeping awake.
+     */
+    fun beforeUse(displayId: Int) {
+        if (displayId <= DEFAULT_DISPLAY || synchronized(running) { displayId !in running }) return
+        if (mainOn()) {
+            synchronized(running) { woken.clear() }
+            return
+        }
+        val at = synchronized(running) { woken[displayId] } ?: (if (wakeGroup(displayId)) now() else return)
+        val left = at + SETTLE_MS - now()
+        if (left > 0) pause(left)
+    }
+
+    private fun wakeGroup(displayId: Int): Boolean {
+        if (!wake(displayId)) return false
+        val t = now()
+        synchronized(running) { if (displayId in running) woken.putIfAbsent(displayId, t) }
+        return true
+    }
+
     fun stop(displayId: Int) {
-        synchronized(running) { running.remove(displayId) }?.invoke()
+        synchronized(running) { woken.remove(displayId); running.remove(displayId) }?.invoke()
     }
 
     fun stopAll() {
-        synchronized(running) { running.values.toList().also { running.clear() } }.forEach { it() }
+        synchronized(running) { woken.clear(); running.values.toList().also { running.clear() } }.forEach { it() }
     }
 
     private fun giveUp() {
@@ -425,6 +534,9 @@ internal class DisplayAwake(
 
     companion object {
         const val PERIOD_MS = 4_000L
+        /** How long to wait after a wake before the group accepts input. */
+        const val SETTLE_MS = 500L
+        private const val DEFAULT_DISPLAY = 0
         // PowerManager.USER_ACTIVITY_EVENT_TOUCH
         const val EVENT_TOUCH = 2
         private const val DEFAULT_DISPLAY_GROUP = 0
