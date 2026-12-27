@@ -60,6 +60,8 @@ internal object VLaunch {
  */
 internal fun VDisplayShellServer.startAppChecked(displayId: Int, packageName: String): Int = synchronized(launchLock) {
     if (!ownDisplay(displayId)) return VLaunch.ERROR
+    // An app launched onto a sleeping group ignores the first taps. Wake first.
+    awake.beforeUse(displayId)
     if (packageName.isBlank() || packageName.length > 256) return VLaunch.ERROR
     try {
         if (inUseOnMainScreen(packageName)) {
