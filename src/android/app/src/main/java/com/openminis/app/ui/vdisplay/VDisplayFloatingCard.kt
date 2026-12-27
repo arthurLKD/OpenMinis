@@ -15,6 +15,7 @@
  */
 package com.openminis.app.ui.vdisplay
 
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -419,6 +420,8 @@ private fun Modifier.pinchZoom(onPinch: (Float) -> Unit): Modifier = pointerInpu
     }
 }
 
+private const val TOUCH_MOVE_MIN_GAP_MS = 16L
+
 private fun Modifier.directTouch(
     state: VDisplayFloatingUiState,
     actions: VDisplayFloatingActions,
@@ -440,29 +443,43 @@ private fun Modifier.directTouch(
     this
         .onSizeChanged { boxSize = it }
         .pointerInput(frameWidth, frameHeight) {
-            val swipeThresholdPx = 12.dp.toPx()
+            // [vdisplay-stream-touch] One pointer event per callback while the
+            // finger is down, instead of a single swipe at lift: the virtual
+            // display (and its 30 fps preview) follows the finger as it moves.
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val start = map(down.position)
+                if (start == null) {
+                    // Down in the letterbox: nothing to inject.
+                    return@awaitEachGesture
+                }
+                actions.onTouchDown(start.first.toFloat(), start.second.toFloat())
                 var last = down.position
-                var moved = 0f
+                var lastMoveAt = 0L
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.changes.count { it.pressed } > 1) break
+                    if (event.changes.count { it.pressed } > 1) {
+                        // A second finger turns this into a gesture we do not
+                        // stream: cancel what the target already saw.
+                        val p = map(last) ?: start
+                        actions.onTouchCancel(p.first.toFloat(), p.second.toFloat())
+                        break
+                    }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
-                        val end = map(change.position) ?: map(last)
-                        if (start != null && end != null) {
-                            if (moved > swipeThresholdPx) {
-                                actions.onSwipe(start.first, start.second, end.first, end.second, 300L)
-                            } else {
-                                actions.onTap(start.first, start.second)
-                            }
-                        }
+                        val end = map(change.position) ?: map(last) ?: start
+                        actions.onTouchUp(end.first.toFloat(), end.second.toFloat())
                         change.consume()
                         break
                     }
-                    moved += (change.position - last).getDistance()
+                    val p = map(change.position)
+                    if (p != null) {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastMoveAt >= TOUCH_MOVE_MIN_GAP_MS) {
+                            lastMoveAt = now
+                            actions.onTouchMove(p.first.toFloat(), p.second.toFloat())
+                        }
+                    }
                     last = change.position
                     change.consume()
                 }

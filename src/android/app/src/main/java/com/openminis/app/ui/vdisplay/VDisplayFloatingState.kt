@@ -55,6 +55,13 @@ internal interface VDisplayFloatingActions {
     fun onBackKey()
     fun onTap(x: Int, y: Int)
     fun onSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long)
+
+    // [vdisplay-stream-touch] Streamed gesture: one call per pointer event, in
+    // order, while the finger is still down (see VirtualDisplayManager.touchDown).
+    fun onTouchDown(x: Float, y: Float)
+    fun onTouchMove(x: Float, y: Float)
+    fun onTouchUp(x: Float, y: Float)
+    fun onTouchCancel(x: Float, y: Float)
 }
 
 /** Applies the user's Minis theme preference (System / Light / Dark) inside an overlay window. */

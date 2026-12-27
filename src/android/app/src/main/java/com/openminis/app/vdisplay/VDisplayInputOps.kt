@@ -105,6 +105,115 @@ internal fun VDisplayShellServer.injectStrokeChecked(
     return send(n - 1, MotionEvent.ACTION_UP) || send(n - 1, MotionEvent.ACTION_UP)
 }
 
+// ---------------------------------------------------------------------------
+// [vdisplay-stream-touch] Streamed pointer events for the live preview
+// ---------------------------------------------------------------------------
+
+/** Validation rules shared by the AIDL entry point and a JVM test. */
+internal object VDisplayTouch {
+    /** MotionEvent's own ceiling for pointer ids (0..31). */
+    const val MAX_POINTERS = 10
+
+    private val ALLOWED_ACTIONS = setOf(
+        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_MOVE,
+        MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP,
+    )
+
+    /**
+     * Null when the event is acceptable, otherwise a short reason (logged, not
+     * shown). Rules: masked action on the whitelist with no stray bits, 1..10
+     * pointers with unique ids 0..31, finite coordinates, and a pointer
+     * count / action index that fits the action (DOWN/UP carry exactly one
+     * pointer and index 0; POINTER_* need at least two).
+     */
+    internal fun refusal(action: Int, pointerIds: IntArray, xs: FloatArray, ys: FloatArray): String? {
+        val n = pointerIds.size
+        if (n !in 1..MAX_POINTERS || xs.size != n || ys.size != n) return "pointer arrays"
+        if (pointerIds.any { it !in 0..31 } || pointerIds.toSet().size != n) return "pointer ids"
+        if (xs.any { !it.isFinite() } || ys.any { !it.isFinite() }) return "coordinates"
+        val masked = action and MotionEvent.ACTION_MASK
+        if (masked !in ALLOWED_ACTIONS) return "action"
+        if (action and (MotionEvent.ACTION_MASK or MotionEvent.ACTION_POINTER_INDEX_MASK).inv() != 0) {
+            return "action bits"
+        }
+        val index = (action and MotionEvent.ACTION_POINTER_INDEX_MASK) ushr MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        return when (masked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP ->
+                if (n == 1 && index == 0) null else "single pointer"
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP ->
+                if (n >= 2 && index < n) null else "pointer index"
+            else -> if (index == 0) null else "action index"
+        }
+    }
+}
+
+/**
+ * Inject one pointer event of a streamed gesture on OUR display. Unlike
+ * [injectStrokeChecked] the caller sends one MotionEvent per callback, so the
+ * target sees the finger move while it is still down. DOWN outside the
+ * display's logical bounds is refused; MOVE / UP are clamped to the edge (a
+ * finger that slides off the preview must still lift on-screen).
+ *
+ * A pointer that is released (UP / CANCEL / the POINTER_UP target) gets
+ * pressure 0 so editors see the lift; the rest stay at 1.
+ */
+internal fun VDisplayShellServer.injectTouchEventChecked(
+    displayId: Int,
+    action: Int,
+    downTime: Long,
+    eventTime: Long,
+    pointerIds: IntArray,
+    xs: FloatArray,
+    ys: FloatArray,
+): Boolean {
+    if (!ownDisplay(displayId) || displayId <= Display.DEFAULT_DISPLAY) return false
+    VDisplayTouch.refusal(action, pointerIds, xs, ys)?.let {
+        Log.w(TAG, "refused touch action=$action: $it")
+        return false
+    }
+    val bounds = logicalSize(displayId) ?: return false
+    val masked = action and MotionEvent.ACTION_MASK
+    if (masked == MotionEvent.ACTION_DOWN &&
+        (xs[0] < 0f || ys[0] < 0f || xs[0] >= bounds.first.toFloat() || ys[0] >= bounds.second.toFloat())
+    ) {
+        Log.w(TAG, "refused touch DOWN outside ${bounds.first}x${bounds.second} on display $displayId")
+        return false
+    }
+    val n = pointerIds.size
+    val now = SystemClock.uptimeMillis()
+    val safeEventTime = if (eventTime > 0L) eventTime.coerceAtMost(now) else now
+    val safeDownTime = if (downTime > 0L) downTime.coerceAtMost(safeEventTime) else safeEventTime
+    val actionIndex = (action and MotionEvent.ACTION_POINTER_INDEX_MASK) ushr MotionEvent.ACTION_POINTER_INDEX_SHIFT
+    val props = Array(n) { i ->
+        MotionEvent.PointerProperties().apply {
+            id = pointerIds[i]
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+    }
+    val coords = Array(n) { i ->
+        val released = masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL ||
+            (masked == MotionEvent.ACTION_POINTER_UP && i == actionIndex)
+        MotionEvent.PointerCoords().apply {
+            x = xs[i].coerceIn(0f, (bounds.first - 1).toFloat())
+            y = ys[i].coerceIn(0f, (bounds.second - 1).toFloat())
+            pressure = if (released) 0f else 1f
+            size = 1f
+            toolMajor = 1f
+            toolMinor = 1f
+        }
+    }
+    val ev = MotionEvent.obtain(
+        safeDownTime, safeEventTime, action, n, props, coords,
+        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+    ) ?: return false
+    return try {
+        // UP / CANCEL must be processed before returning; a MOVE stays async.
+        inject(ev, displayId, waitForFinish = masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL)
+    } finally {
+        ev.recycle()
+    }
+}
+
 /** Whitelisted key press, targeted at the display's top task uid when resolvable. */
 internal fun VDisplayShellServer.injectKeyChecked(displayId: Int, keyCode: Int): Boolean {
     if (!ownDisplay(displayId) || displayId <= 0) return false

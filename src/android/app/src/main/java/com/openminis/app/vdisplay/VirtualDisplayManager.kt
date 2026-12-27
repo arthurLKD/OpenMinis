@@ -23,8 +23,10 @@ import android.graphics.Bitmap
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
+import android.view.MotionEvent
 import com.openminis.app.BuildConfig
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.ShizukuManager
@@ -86,7 +88,7 @@ object VirtualDisplayManager {
     private const val TAG = "VirtualDisplayManager"
     private const val DEFAULT_CONNECT_TIMEOUT_MS = 15_000L
     /** Must match VDisplayUserService.SERVICE_VERSION. */
-    private const val EXPECTED_SERVICE_VERSION = 2
+    private const val EXPECTED_SERVICE_VERSION = 3
 
     /** Message used only to carry the Unconfirmed outcome through [Result.Failure]. */
     private const val UNCONFIRMED_MARKER = "__partial_delivery__"
@@ -742,6 +744,72 @@ object VirtualDisplayManager {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // [vdisplay-stream-touch] Streamed single-finger gesture for a live preview
+    // ------------------------------------------------------------------
+
+    /**
+     * Timestamp of the DOWN of the streamed gesture currently in flight, 0
+     * when no finger is down. Every event of one gesture must carry the same
+     * downTime or the system treats them as separate gestures.
+     */
+    @Volatile private var streamTouchDownAt = 0L
+
+    /**
+     * Begin a streamed gesture at (x, y) in the display's logical pixels.
+     * Unlike [tap] / [swipe] — which deliver a whole gesture at once — the
+     * caller sends each pointer event as it happens, so a drag shows up in the
+     * preview while the finger is still down. The preview window is the only
+     * caller; the events must be sent in order (the overlay serializes them).
+     */
+    fun touchDown(x: Float, y: Float): Result {
+        val now = SystemClock.uptimeMillis()
+        streamTouchDownAt = now
+        return touchEvent(MotionEvent.ACTION_DOWN, x, y, downTime = now, eventTime = now)
+    }
+
+    /** Continue the streamed gesture; a MOVE without a DOWN uses "now" as downTime (harmless, never fails open). */
+    fun touchMove(x: Float, y: Float): Result {
+        val now = SystemClock.uptimeMillis()
+        val down = streamTouchDownAt.takeIf { it > 0L } ?: now
+        return touchEvent(MotionEvent.ACTION_MOVE, x, y, downTime = down, eventTime = now)
+    }
+
+    /** End the streamed gesture at (x, y); clears the gesture's downTime. */
+    fun touchUp(x: Float, y: Float): Result {
+        val now = SystemClock.uptimeMillis()
+        val down = streamTouchDownAt.takeIf { it > 0L } ?: now
+        streamTouchDownAt = 0L
+        return touchEvent(MotionEvent.ACTION_UP, x, y, downTime = down, eventTime = now)
+    }
+
+    /** Abort the streamed gesture (second finger, cancelled pointer); clears the downTime. */
+    fun touchCancel(x: Float, y: Float): Result {
+        val now = SystemClock.uptimeMillis()
+        val down = streamTouchDownAt.takeIf { it > 0L } ?: now
+        streamTouchDownAt = 0L
+        return touchEvent(MotionEvent.ACTION_CANCEL, x, y, downTime = down, eventTime = now)
+    }
+
+    private fun touchEvent(action: Int, x: Float, y: Float, downTime: Long, eventTime: Long): Result = runBlocking {
+        withService(notRunning()) { svc, id ->
+            if (svc.injectTouch(id, action, downTime, eventTime, intArrayOf(0), floatArrayOf(x), floatArrayOf(y))) {
+                Result.Ok(JSONObject().put("action", action))
+            } else {
+                Result.Failure(Codes.INPUT_FAILED, "touch event $action was not delivered on display $id")
+            }
+        }
+    }
+
+    /**
+     * [vdisplay-stream-touch] Raise the frame cadence to 30 fps while a finger
+     * is on the live preview, and back to the idle 10 fps cap when it lifts.
+     * A no-op when no display is running.
+     */
+    fun setInteractiveFrames(on: Boolean) {
+        frameSink?.setInteractive(on)
     }
 
     /**

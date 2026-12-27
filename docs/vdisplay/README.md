@@ -97,7 +97,8 @@ Prior CI & device acceptance (`vdisplay-preview-26`, commit `2440dea`, run 26, S
 - Cross-app global overlay: `TYPE_APPLICATION_OVERLAY` attached at `(829,173)` (`HAS_DRAWN`, `isVisible=true`) and stayed visible over other foreground apps (`com.facebook.aura`, `org.telegram.messenger`).
 - Drag, expand/collapse & zoom: observed expanded (`507×1365`) and collapsed (`338×745` snapped to `(33,173)`).
 - Close isolation: after tapping `×`, the overlay window was removed from `WindowManager` while display #122 stayed `running=true`, accepted `swipe` back to the top of Settings, and rendered updated frames (`capturedAtMs` advanced).
-- Known UX limit observed: direct-touch mode feels sluggish because the expanded floating preview polls at 4 fps (`250 ms`) and `directTouch` dispatches gestures as whole `swipe` segments on pointer release rather than streaming move events. Acceptable for watch-first monitoring; can be tuned in a future UI pass.
+- Known UX limit observed at that time (addressed afterwards, see [vdisplay-stream-touch] below): direct-touch mode felt sluggish because the expanded floating preview polled at 4 fps (`250 ms`) and `directTouch` dispatched gestures as whole `swipe` segments on pointer release rather than streaming move events.
+- [vdisplay-stream-touch] Direct-touch streaming: the expanded card now sends one pointer event per callback (`VirtualDisplayManager.touchDown/touchMove/touchUp/touchCancel` → `injectTouch` on the AIDL, serviceVersion 3) instead of a single swipe at lift; the preview polls at 33 ms and `FrameSink` raises its frame cadence to 30 fps while direct-touch is on. DOWN outside the logical display is refused; MOVE/UP are clamped to its edge; a second finger sends CANCEL.
 
 Prior device acceptance (Xiaomi 15, Android 17/API 37, Shizuku READY, install of `vdisplay-preview-22`) — all verified with screenshots:
 

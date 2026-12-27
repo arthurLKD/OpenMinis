@@ -90,6 +90,16 @@ class VDisplayUserService : IVirtualDisplayService.Stub {
     override fun injectStroke(displayId: Int, xs: IntArray, ys: IntArray, times: LongArray): Boolean =
         server.injectStrokeChecked(displayId, xs, ys, times)
 
+    override fun injectTouch(
+        displayId: Int,
+        action: Int,
+        downTime: Long,
+        eventTime: Long,
+        pointerIds: IntArray,
+        xs: FloatArray,
+        ys: FloatArray,
+    ): Boolean = server.injectTouchEventChecked(displayId, action, downTime, eventTime, pointerIds, xs, ys)
+
     override fun injectKey(displayId: Int, keyCode: Int): Boolean =
         server.injectKeyChecked(displayId, keyCode)
 
@@ -180,7 +190,7 @@ class VDisplayUserService : IVirtualDisplayService.Stub {
         const val TAG = "OpenMinisVDisplay"
         const val DESTROY_RAW_TRANSACTION = 16777114
         /** Wire revision; bump on any AIDL method-surface change. */
-        const val SERVICE_VERSION = 2
+        const val SERVICE_VERSION = 3
 
         /** UserService processes may lack a main looper; prepare one if needed. */
         fun ensureMainLooper() {

@@ -88,6 +88,8 @@ object VDisplayFloatingOverlayController {
     private const val TAG = "VDisplayFloatingOverlay"
     private const val FRAME_POLL_EXPANDED_MS = 250L
     private const val FRAME_POLL_COLLAPSED_MS = 500L
+    /** [vdisplay-stream-touch] While the expanded card is in direct-touch mode. */
+    private const val FRAME_POLL_TOUCH_MS = 33L
     private const val SAFE_MARGIN_DP = 10f
     private const val TOOL_OVERLAY_EXCLUSION_DP = 120f
 
@@ -193,6 +195,26 @@ object VDisplayFloatingOverlayController {
 
         override fun onSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long) {
             launchIo { VirtualDisplayManager.swipe(x1, y1, x2, y2, durationMs) }
+        }
+
+        // [vdisplay-stream-touch] One pointer event per call, serialized on a
+        // single lane: a fast drag must not have its UP overtake its MOVE and
+        // end the gesture at the wrong place.
+        override fun onTouchDown(x: Float, y: Float) = enqueueTouch { VirtualDisplayManager.touchDown(x, y) }
+        override fun onTouchMove(x: Float, y: Float) = enqueueTouch { VirtualDisplayManager.touchMove(x, y) }
+        override fun onTouchUp(x: Float, y: Float) = enqueueTouch { VirtualDisplayManager.touchUp(x, y) }
+        override fun onTouchCancel(x: Float, y: Float) = enqueueTouch { VirtualDisplayManager.touchCancel(x, y) }
+    }
+
+    /** [vdisplay-stream-touch] Ordered lane for streamed pointer events. */
+    private val touchLane = Dispatchers.IO.limitedParallelism(1)
+
+    private fun enqueueTouch(block: () -> Unit) {
+        val scope = scope ?: return
+        scope.launch(touchLane) {
+            runCatching(block).onFailure {
+                AppLogger.warning(TAG, "vdisplay touch failed: ${it.javaClass.simpleName}")
+            }
         }
     }
 
@@ -439,6 +461,9 @@ object VDisplayFloatingOverlayController {
     }
 
     private fun updateTouchHostMode() {
+        // [vdisplay-stream-touch] 30 fps while a finger can be on the preview;
+        // the idle cap comes back on collapse / leaving direct-touch mode.
+        VirtualDisplayManager.setInteractiveFrames(expanded && directTouch)
         val host = hostView ?: return
         host.dragAnywhere = !expanded || !directTouch
         host.dragHandleHeightPx = if (expanded && directTouch) {
@@ -656,7 +681,11 @@ object VDisplayFloatingOverlayController {
         val scope = scope ?: return
         frameJob = scope.launch {
             while (isActive) {
-                val delayMs = if (expanded) FRAME_POLL_EXPANDED_MS else FRAME_POLL_COLLAPSED_MS
+                val delayMs = when {
+                    expanded && directTouch -> FRAME_POLL_TOUCH_MS
+                    expanded -> FRAME_POLL_EXPANDED_MS
+                    else -> FRAME_POLL_COLLAPSED_MS
+                }
                 val newFrame = withContext(Dispatchers.IO) {
                     runCatching { VirtualDisplayManager.latestFrameIfNewer(lastCapturedAtMs) }
                         .getOrNull()
@@ -681,6 +710,7 @@ object VDisplayFloatingOverlayController {
     private fun stopFrameLoop() {
         frameJob?.cancel()
         frameJob = null
+        VirtualDisplayManager.setInteractiveFrames(false)
     }
 
     private fun publishUiStates(forceInApp: Boolean = false) {

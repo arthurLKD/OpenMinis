@@ -35,6 +35,11 @@ import java.io.ByteArrayOutputStream
  * than [FRAME_INTERVAL_MS] after the last one, processing is deferred and
  * intermediate frames are dropped by acquireLatestImage.
  *
+ * [setInteractive] switches to a 30 fps cadence while someone is touching the
+ * live preview: at 10 fps a streamed finger shows up in ~100 ms steps, which
+ * reads as a laggy drag. It is a hint only — callers must turn it back off,
+ * and the cap returns to [FRAME_INTERVAL_MS] as soon as they do.
+ *
  * All public methods are safe to call from any thread; buffer copies happen
  * on the dedicated [thread], never on the caller's (or the main) thread.
  */
@@ -58,6 +63,14 @@ internal class FrameSink(width: Int, height: Int) {
     private var pending = false
     @Volatile private var released = false
 
+    /**
+     * [vdisplay-stream-touch] True while a person is dragging on the live
+     * preview. Raises the frame cadence to [INTERACTIVE_FRAME_INTERVAL_MS] so
+     * their finger gets feedback before they lift it; everything else (an idle
+     * floating card, the settings preview, screenshots) keeps the 10 fps cap.
+     */
+    @Volatile private var interactive = false
+
     private val process = Runnable {
         pending = false
         lastProcessedAt = android.os.SystemClock.uptimeMillis()
@@ -70,6 +83,23 @@ internal class FrameSink(width: Int, height: Int) {
         // Frames may already be queued from the creation window.
         handler.post { schedule() }
     }
+
+    /**
+     * [vdisplay-stream-touch] Switch the processing cadence. On: 30 fps (a
+     * dragged finger must not step once per 100 ms). Off: back to the idle cap.
+     */
+    fun setInteractive(on: Boolean) {
+        if (interactive == on) return
+        interactive = on
+        if (!on || released) return
+        // A frame may already be parked behind the old interval: pull it forward.
+        handler.removeCallbacks(process)
+        pending = false
+        handler.post { schedule() }
+    }
+
+    private fun frameIntervalMs(): Long =
+        if (interactive) INTERACTIVE_FRAME_INTERVAL_MS else FRAME_INTERVAL_MS
 
     /** A copy of the latest frame, or null when nothing has been drawn yet. Caller owns the Bitmap. */
     fun latestFrameBitmap(): Bitmap? = synchronized(frameLock) {
@@ -150,7 +180,7 @@ internal class FrameSink(width: Int, height: Int) {
     private fun schedule() {
         if (pending || released) return
         pending = true
-        val wait = lastProcessedAt + FRAME_INTERVAL_MS - android.os.SystemClock.uptimeMillis()
+        val wait = lastProcessedAt + frameIntervalMs() - android.os.SystemClock.uptimeMillis()
         if (wait > 0) handler.postDelayed(process, wait) else handler.post(process)
     }
 
@@ -186,6 +216,8 @@ internal class FrameSink(width: Int, height: Int) {
     private companion object {
         const val TAG = "OpenMinisFrameSink"
         const val FRAME_INTERVAL_MS = 100L
+        /** [vdisplay-stream-touch] While a person drags on the preview. */
+        const val INTERACTIVE_FRAME_INTERVAL_MS = 33L
     }
 }
 

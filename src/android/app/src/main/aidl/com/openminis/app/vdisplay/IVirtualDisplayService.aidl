@@ -168,6 +168,22 @@ interface IVirtualDisplayService {
     Bundle pasteText(int displayId, String text, boolean replaceAll) = 18;
 
     /**
+     * [vdisplay-stream-touch] One pointer event of a streamed gesture: the
+     * caller tracks the finger and sends DOWN / MOVE... / UP (or CANCEL)
+     * itself instead of the discrete injectTap / injectStroke calls, so a drag
+     * shows up in the preview while the finger is still down.
+     *
+     * action follows MotionEvent: only the masked action (DOWN, UP, MOVE,
+     * CANCEL, POINTER_DOWN, POINTER_UP) plus the pointer index bits for the
+     * POINTER_* actions are accepted; 1..10 pointers with unique ids 0..31;
+     * coordinates must be finite. DOWN is refused outside the display and
+     * MOVE / UP are clamped to it. Returns false when the event was refused or
+     * could not be delivered.
+     */
+    boolean injectTouch(int displayId, int action, long downTime, long eventTime,
+            in int[] pointerIds, in float[] xs, in float[] ys) = 20;
+
+    /**
      * Stable wire-protocol revision of this interface. The Shizuku binder
      * is reused across Minis upgrades, so a client must never talk to a
      * stale UserService built from an older AIDL. Bump this when the method
