@@ -105,10 +105,14 @@ data class StreamingDelta(
  * [T-android-usage-capsule-time] One assistant turn's token counts, parsed from
  * the `token_usage` JSON column.
  *
- * The column is written as a JSON literal by ChatViewModel.persistAssistantTurn;
- * this reads the same five keys back. Parsing is total — a malformed or partial
- * row yields null rather than throwing, because a bad usage string must never
- * stop a message from rendering.
+ * The column is written as a JSON literal by ChatViewModel.persistAssistantTurn.
+ * Parsing is total — a malformed or partial row yields null rather than throwing,
+ * because a bad usage string must never stop a message from rendering.
+ *
+ * [streamMs] is the turn's own streaming duration. Rows written before that key
+ * existed read as 0, which the capsule treats as "speed unknown" rather than
+ * 0 tok/s. The parameter defaults to 0 so every existing constructor call
+ * (positional or named) keeps compiling.
  */
 data class ChatTokenUsage(
     val inputTokens: Int,
@@ -116,7 +120,20 @@ data class ChatTokenUsage(
     val cacheCreationTokens: Int,
     val cacheReadTokens: Int,
     val latestContextTokens: Int,
+    val streamMs: Long = 0L,
 ) {
+    /**
+     * This turn's output tokens per second: `outputTokens / (streamMs / 1000)`.
+     * Null when the duration was not measured or the turn produced no output,
+     * so a capsule never prints "0.0".
+     */
+    val outputTokensPerSecond: Double?
+        get() = if (streamMs > 0L && outputTokens > 0) {
+            outputTokens.toDouble() / (streamMs / 1000.0)
+        } else {
+            null
+        }
+
     companion object {
         fun parse(json: String?): ChatTokenUsage? {
             if (json.isNullOrBlank()) return null
@@ -128,8 +145,10 @@ data class ChatTokenUsage(
                     cacheCreationTokens = o.optInt("cacheCreationTokens", 0),
                     cacheReadTokens = o.optInt("cacheReadTokens", 0),
                     latestContextTokens = o.optInt("latestContextTokens", 0),
+                    streamMs = o.optLong("streamMs", 0L),
                 )
-                // An all-zero row carries nothing worth a capsule.
+                // An all-zero row carries nothing worth a capsule. A duration
+                // with no counts is the same: there is nothing to put on the line.
                 if (u.inputTokens == 0 && u.outputTokens == 0 &&
                     u.cacheReadTokens == 0 && u.cacheCreationTokens == 0 &&
                     u.latestContextTokens == 0
@@ -137,6 +156,70 @@ data class ChatTokenUsage(
             }.getOrNull()
         }
     }
+}
+
+/**
+ * Name drawn on the usage capsule. Display name wins; a blank one falls
+ * through to the model id. Both blank (or whitespace) omits the segment
+ * entirely — the capsule must not print "null".
+ */
+internal fun usageModelLabel(displayName: String?, modelId: String?): String? {
+    val name = displayName?.trim()?.takeIf { it.isNotEmpty() }
+    if (name != null) return name
+    return modelId?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * 1234 -> "1.2k", 57000 -> "57k", 1000000 -> "1M". A whole multiple drops the
+ * decimal; anything else keeps one place. Mirrors the capsule's previous
+ * formatter below 1M and shortens a 1M-class context window so `ctx:` stays
+ * one short token.
+ */
+internal fun formatTokenCount(count: Int): String {
+    if (count < 1000) return count.toString()
+    if (count >= 1_000_000) {
+        val m = count / 1_000_000.0
+        return if (m % 1.0 == 0.0) "${m.toInt()}M" else String.format(java.util.Locale.US, "%.1fM", m)
+    }
+    val k = count / 1000.0
+    return if (k % 1.0 == 0.0) "${k.toInt()}k" else String.format(java.util.Locale.US, "%.1fk", k)
+}
+
+/**
+ * One-decimal rate, same rounding as the Token Usage sheet. Null when the
+ * rate is missing or would render as "0.0" (a single token over a very long
+ * turn). The caller prints nothing in that case.
+ */
+internal fun formatUsageTps(tps: Double?): String? {
+    if (tps == null || !tps.isFinite() || tps <= 0.0) return null
+    val number = String.format(java.util.Locale.US, "%.1f", tps)
+    if (number == "0.0") return null
+    return "$number tok/s"
+}
+
+/** `ctx:` segment. The window suffix is omitted when no positive limit is known. */
+internal fun formatContextUsage(latestContextTokens: Int, contextWindow: Int?): String? {
+    if (latestContextTokens <= 0) return null
+    val used = formatTokenCount(latestContextTokens)
+    val window = contextWindow?.takeIf { it > 0 } ?: return "ctx:$used"
+    return "ctx:$used/${formatTokenCount(window)}"
+}
+
+/**
+ * The count tokens on the capsule, each short enough to wrap as its own
+ * chip instead of being clipped by a single `maxLines = 1` run. Model name
+ * and the finish clock are separate: the name can be long, and the clock
+ * is a time rather than another count.
+ */
+internal fun usageCapsuleSegments(usage: ChatTokenUsage, contextWindow: Int? = null): List<String> {
+    val out = ArrayList<String>(6)
+    formatContextUsage(usage.latestContextTokens, contextWindow)?.let { out.add(it) }
+    out.add("in:${formatTokenCount(usage.inputTokens)}")
+    out.add("out:${formatTokenCount(usage.outputTokens)}")
+    if (usage.cacheReadTokens > 0) out.add("cache:${formatTokenCount(usage.cacheReadTokens)}")
+    if (usage.cacheCreationTokens > 0) out.add("+cache:${formatTokenCount(usage.cacheCreationTokens)}")
+    formatUsageTps(usage.outputTokensPerSecond)?.let { out.add(it) }
+    return out
 }
 
 data class ChatMessage(
@@ -214,6 +297,15 @@ data class ChatMessage(
      * pre-persist gap) so the UI never shows 1970.
      */
     val createdAtMs: Long = 0L,
+    /**
+     * Model that produced this assistant turn. Loaded from
+     * `messages.model_display_name` / `messages.model_id`, and stamped onto a
+     * live bubble from the same snapshot those columns are written with.
+     * Null for user rows and for turns persisted before attribution existed.
+     * The capsule prefers [modelDisplayName] and falls back to [modelId].
+     */
+    val modelDisplayName: String? = null,
+    val modelId: String? = null,
 ) {
     /**
      * [T-bridge-message-ui-leak-android] True when this UI message is the

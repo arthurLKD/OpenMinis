@@ -2746,6 +2746,21 @@ class ChatViewModel(
         )
     }
 
+    /**
+     * [T-chat-usage-footer] A streaming bubble is created before its row
+     * exists, so the name on the usage capsule has to come from the live
+     * request. [currentModelSnapshot] is the same snapshot [appendMessage]
+     * writes onto the row. persistAssistantTurn overlays the persisted
+     * columns afterwards, so a failover mid-turn still matches a reload.
+     */
+    private fun ChatMessage.stampedWithCurrentModel(): ChatMessage {
+        val snap = currentModelSnapshot() ?: return this
+        val name = snap.displayName.takeIf { it.isNotBlank() }
+        val id = snap.modelId.takeIf { it.isNotBlank() }
+        if (name == null && id == null) return this
+        return copy(modelDisplayName = name, modelId = id)
+    }
+
     /** Structured agent history for the agent loop (contentParts-based). */
     private val agentHistory = mutableListOf<LLMMessage>()
 
@@ -9998,7 +10013,7 @@ class ChatViewModel(
                 isStreaming = true,
                 isAwaitingModelResponse = true,
                 thinkingLevel = _thinkingLevel.value,
-            )
+            ).stampedWithCurrentModel()
             _messages.value = _messages.value + queuedUserMsg + nextAssistantMsg
             // Note: ChatScreen's `lastUserAppendMs` (the trailing-row
             // ScrollPin send-grace window) is updated reactively by
@@ -12125,7 +12140,7 @@ class ChatViewModel(
                 id = assistantId, role = "assistant", content = "", isStreaming = true,
                 isAwaitingModelResponse = true,
                 thinkingLevel = turnThinkingLevel,
-            )
+            ).stampedWithCurrentModel()
         }
 
         // Tracks whether the loop was exited via a `break` (any reason — no
@@ -12523,7 +12538,7 @@ class ChatViewModel(
                             isStreaming = true,
                             isAwaitingModelResponse = true,
                             thinkingLevel = turnThinkingLevel,
-                        )
+                        ).stampedWithCurrentModel()
                     }
                     clearStreamFlushState(sealedId)
                     if (_streamingById.value.containsKey(sealedId)) {
@@ -18112,8 +18127,20 @@ class ChatViewModel(
                                 // later tool turn. toChatMessages() reads the same
                                 // rows, so reopening the session cannot show a
                                 // different value than the live bubble did.
-                                if (stamped.createdAtMs > 0L) stamped
-                                else stamped.copy(createdAtMs = entity.createdAt)
+                                val withClock = if (stamped.createdAtMs > 0L) stamped
+                                    else stamped.copy(createdAtMs = entity.createdAt)
+                                // [T-chat-usage-footer] The row's attribution wins
+                                // over the name stamped at bubble creation: failover
+                                // can have switched model since then, and a reload
+                                // reads these same columns. A turn that recorded
+                                // neither leaves whatever the bubble already has.
+                                val persistedName = entity.modelDisplayName?.takeIf { it.isNotBlank() }
+                                val persistedId = entity.modelId?.takeIf { it.isNotBlank() }
+                                if (persistedName == null && persistedId == null) withClock
+                                else withClock.copy(
+                                    modelDisplayName = persistedName ?: withClock.modelDisplayName,
+                                    modelId = persistedId ?: withClock.modelId,
+                                )
                             }
                     } else m
                 }
@@ -20693,6 +20720,12 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 } else null,
                 completedAt = if (entity.role == "assistant") entity.createdAt else null,
                 createdAtMs = if (entity.role == "user" || entity.role == "assistant") entity.createdAt else 0L,
+                // [T-chat-usage-footer] The capsule names the model that wrote
+                // this turn. Blank columns (rows from before attribution, or
+                // a snapshot with an empty string) stay null so the chip is
+                // omitted rather than rendering "null".
+                modelDisplayName = if (entity.role == "assistant") entity.modelDisplayName?.takeIf { it.isNotBlank() } else null,
+                modelId = if (entity.role == "assistant") entity.modelId?.takeIf { it.isNotBlank() } else null,
                 // [T-error-persist-android] Restore the persisted terminal error
                 // so the inline error banner + Retry button survive a reload.
                 // Coalesce a blank value to null: the UI gate is `error?.let`, so
@@ -20749,6 +20782,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         // The bubble's clock is the first turn's, so a later
                         // tool turn does not move the line under the reply.
                         createdAtMs = if (prev.createdAtMs > 0L) prev.createdAtMs else msg.createdAtMs,
+                        // Same "last turn wins" rule as tokenUsage: the capsule
+                        // describes the turn whose counts it shows. A later
+                        // row with no snapshot keeps the earlier name.
+                        modelDisplayName = msg.modelDisplayName ?: prev.modelDisplayName,
+                        modelId = msg.modelId ?: prev.modelId,
                     )
                 } else {
                     merged.add(msg)

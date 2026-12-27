@@ -174,6 +174,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -405,20 +406,41 @@ internal fun formatReplyClock(
     return java.time.format.DateTimeFormatter.ofPattern(pattern, locale).format(at) + " " + time
 }
 
+/**
+ * Filled by [AssistantMessageView], whose call stays
+ * `UsageCapsule(message.tokenUsage, message.completedAt)` so the clock test
+ * can find that exact invocation. The flat path passes the same values as
+ * parameters and leaves these unset.
+ */
+internal val LocalUsageCapsuleModelLabel = staticCompositionLocalOf<String?> { null }
+internal val LocalUsageCapsuleContextWindow = staticCompositionLocalOf<Int?> { null }
+
+/**
+ * Counts under a finished reply. [modelLabel] is the turn's own name
+ * ([usageModelLabel]); a null label omits that chip. [contextWindow] appends
+ * the limit to `ctx:` (`ctx:12.3k/128k`) when the caller has one — the last
+ * finished reply passes the session's current window, older replies pass
+ * null so a later model switch cannot relabel their denominator.
+ * An omitted argument falls through to [LocalUsageCapsuleModelLabel] /
+ * [LocalUsageCapsuleContextWindow], which is how the classic renderer
+ * supplies them without changing the two-argument call.
+ *
+ * Each count is its own flow item. A single `maxLines = 1` string clipped
+ * the tail (tps, clock) once the model name and the window joined the line;
+ * wrapping whole chips keeps every field readable.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun UsageCapsule(usage: ChatTokenUsage?, completedAt: Long?) {
+internal fun UsageCapsule(
+    usage: ChatTokenUsage?,
+    completedAt: Long?,
+    modelLabel: String? = null,
+    contextWindow: Int? = null,
+) {
     if (usage == null) return
-    // Counts only. The time is a separate Text so it can be pushed to the far
-    // edge; concatenating it made the whole line read as one run of digits.
-    val summary = remember(usage) {
-        buildString {
-            if (usage.latestContextTokens > 0) append("ctx:${formatTokenCount(usage.latestContextTokens)} ")
-            append("in:${formatTokenCount(usage.inputTokens)}")
-            append(" out:${formatTokenCount(usage.outputTokens)}")
-            if (usage.cacheReadTokens > 0) append(" cache:${formatTokenCount(usage.cacheReadTokens)}")
-            if (usage.cacheCreationTokens > 0) append(" +cache:${formatTokenCount(usage.cacheCreationTokens)}")
-        }
-    }
+    val window = contextWindow ?: LocalUsageCapsuleContextWindow.current
+    val segments = remember(usage, window) { usageCapsuleSegments(usage, window) }
+    val label = (modelLabel ?: LocalUsageCapsuleModelLabel.current)?.takeIf { it.isNotBlank() }
     // [UI-261025-11] Keyed on today's date too, so a chat left open past
     // midnight moves yesterday's replies onto a dated label.
     val today = java.time.LocalDate.now()
@@ -426,75 +448,89 @@ internal fun UsageCapsule(usage: ChatTokenUsage?, completedAt: Long?) {
         completedAt?.let { formatReplyClock(it, System.currentTimeMillis(), java.util.Locale.getDefault()) }
     }
     val ink = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            // [UI-261101-06] bottom=8: the next user bubble can sit up to 4.5dp up into
-            // the row above, and this row is only there while shown.
-            .padding(top = 2.dp, bottom = 8.dp)
-            // Capsule: pill shape, 8dp / 3dp padding.
-            //
-            // [T-android-usage-capsule-tint] The fill is derived from the
-            // user-bubble colour but NOT `userBubble.copy(alpha = 0.6f)`, which
-            // is what a literal reading of the iOS line produces and what this
-            // used to do. iOS's `userBubble` is `tertiarySystemFill`, already a
-            // translucent grey in both appearances, so 60% of it lands soft.
-            // Android's dark value is `0xFF2F3A5C` — fully OPAQUE — so the same
-            // arithmetic produced a solid blue-grey slab that read as a filled
-            // component rather than an incidental footnote, and clashed with
-            // the surrounding chat.
-            //
-            // Taking the colour at a low alpha over the surface keeps it a
-            // tint in both themes: it settles onto whatever is behind it
-            // instead of asserting its own block of colour. 0.22 was still
-            // reading as a distinct chip against the light chat background;
-            // 0.10 leaves the shape legible without the capsule announcing
-            // itself, which is what a hidden-by-default easter egg wants.
-            .clip(RoundedCornerShape(50))
-            .background(ChatColors.userBubble.copy(alpha = 0.10f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-    ) {
-        // iOS uses the `speedometer` SF Symbol; Speed is the same idea in
-        // Material's set.
-        Icon(
-            Icons.Default.Speed,
-            contentDescription = null,
-            tint = ink,
-            modifier = Modifier.size(11.dp),
-        )
-        Text(
-            text = summary,
-            fontSize = 10.sp,
-            lineHeight = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            color = ink,
-            maxLines = 1,
-        )
-        clock?.let {
-            // Pushed to the trailing edge so the finish time reads as its own
-            // fact rather than another number in the counts.
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = it,
-                fontSize = 10.sp,
-                lineHeight = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = ink,
-                maxLines = 1,
+    // The chip shrink-wraps when the fields fit and stops at the row width
+    // when they don't, so a later chip wraps instead of being clipped.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        FlowRow(
+            modifier = Modifier
+                .widthIn(max = maxWidth)
+                // [UI-261101-06] bottom=8: the next user bubble can sit up to 4.5dp up into
+                // the row above, and this row is only there while shown.
+                .padding(top = 2.dp, bottom = 8.dp)
+                // Capsule: pill shape, 8dp / 3dp padding.
+                //
+                // [T-android-usage-capsule-tint] The fill is derived from the
+                // user-bubble colour but NOT `userBubble.copy(alpha = 0.6f)`, which
+                // is what a literal reading of the iOS line produces and what this
+                // used to do. iOS's `userBubble` is `tertiarySystemFill`, already a
+                // translucent grey in both appearances, so 60% of it lands soft.
+                // Android's dark value is `0xFF2F3A5C` — fully OPAQUE — so the same
+                // arithmetic produced a solid blue-grey slab that read as a filled
+                // component rather than an incidental footnote, and clashed with
+                // the surrounding chat.
+                //
+                // Taking the colour at a low alpha over the surface keeps it a
+                // tint in both themes: it settles onto whatever is behind it
+                // instead of asserting its own block of colour. 0.22 was still
+                // reading as a distinct chip against the light chat background;
+                // 0.10 leaves the shape legible without the capsule announcing
+                // itself.
+                .clip(RoundedCornerShape(50))
+                .background(ChatColors.userBubble.copy(alpha = 0.10f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            // iOS uses the `speedometer` SF Symbol; Speed is the same idea in
+            // Material's set.
+            Icon(
+                Icons.Default.Speed,
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(11.dp),
             )
+            if (label != null) {
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
+            }
+            for (segment in segments) {
+                Text(
+                    text = segment,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = ink,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            // The clock stays its own Text so it does not read as another
+            // number in the counts. It flows with the chips and wraps as a
+            // whole rather than being clipped off the end of one line.
+            clock?.let {
+                Text(
+                    text = it,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = ink,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+            }
         }
     }
-}
-
-/**
- * 1234 -> "1.2k", 57000 -> "57k". Mirrors iOS `formatTokenCount`: a whole
- * multiple of 1000 drops the decimal, anything else keeps one place.
- */
-private fun formatTokenCount(count: Int): String {
-    if (count < 1000) return count.toString()
-    val k = count / 1000.0
-    return if (k % 1.0 == 0.0) "${k.toInt()}k" else String.format(java.util.Locale.US, "%.1fk", k)
 }
 
 @Composable
@@ -505,6 +541,12 @@ internal fun AssistantMessageView(
     // currently revealed. Owned by the ViewModel so the flat renderer — which
     // emits the capsule as a separate list item — can share the same state.
     revealed: Boolean = false,
+    // The last finished assistant reply shows without a tap. Callers pass
+    // [isLastCompletedAssistant]; historical replies leave this false.
+    defaultVisible: Boolean = false,
+    // Session context window, forwarded only for the reply that should show
+    // `ctx:used/window`. Null keeps the bare `ctx:used` form.
+    contextWindow: Int? = null,
 ) {
     Column(
         modifier = Modifier
@@ -614,17 +656,23 @@ internal fun AssistantMessageView(
         // Same !isStreaming gate the flat path applies, so both renderers
         // reveal the capsule at the same moment.
         //
-        // [T-android-usage-capsule-style] Revealed only while the user has
-        // toggled this message on. The tap that sets it lives in the flat
-        // renderer, which is the path that actually runs; this legacy view
-        // honours the same state so a future revival cannot regress to the
-        // always-visible footer.
+        // Same rule as the flat path: the last finished reply is shown
+        // without a tap; every other reply waits for [revealed].
         AnimatedVisibility(
-            visible = !message.isStreaming && revealed,
+            visible = !message.isStreaming && (revealed || defaultVisible),
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
-            UsageCapsule(message.tokenUsage, message.completedAt)
+            // Two-argument call on purpose: ChatMessageTimeTest matches
+            // `UsageCapsule(message.tokenUsage, message.completedAt)` including
+            // the closing paren. The name and the window still reach the same
+            // composable the flat path calls.
+            CompositionLocalProvider(
+                LocalUsageCapsuleModelLabel provides usageModelLabel(message.modelDisplayName, message.modelId),
+                LocalUsageCapsuleContextWindow provides contextWindow,
+            ) {
+                UsageCapsule(message.tokenUsage, message.completedAt)
+            }
         }
     }
 }

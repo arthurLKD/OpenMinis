@@ -1516,7 +1516,12 @@ fun AgentTranscriptScreen(
         // chat — the transcript renders the same text blocks, so without this
         // the capsule would be discoverable on one screen and not the other.
         LocalMarkdownBlankTapHandler provides remember(vm) {
-            { msgId: String -> vm.toggleUsageCapsule(msgId.substringBefore('#')) }
+            { msgId: String ->
+                val id = msgId.substringBefore('#')
+                if (id != lastCompletedAssistantUsageId(vm.messages.value)) {
+                    vm.toggleUsageCapsule(id)
+                }
+            }
         },
         // [T-414-usage-tap-band] Same band rule as the main chat (#414).
         LocalUsageTapBandRegistry provides remember(vm) { UsageTapBandRegistry() },
@@ -1643,12 +1648,12 @@ internal fun HelperTranscript(
 ) {
     val messages by vm.messages.collectAsState()
     val streaming by vm.streamingById.collectAsState()
-    // [T-android-usage-capsule-tint] The capsule is tap-to-reveal here too.
-    // This renderer showed it unconditionally, so a child transcript carried a
-    // permanent stats line under every reply while the main chat kept it
-    // hidden — the same easter egg behaving differently depending on which
-    // screen you were on.
+    // [T-android-usage-capsule-tint] Older replies are tap-to-reveal here too.
+    // This renderer used to show the capsule under every reply while the main
+    // chat kept it hidden. The last finished reply is the one exception, on
+    // both screens.
     val revealedUsage by vm.revealedUsageIds.collectAsState()
+    val lastCompletedUsageId = remember(messages) { lastCompletedAssistantUsageId(messages) }
     // [T-android-row-keys-stable] Same as the main list: rows of a message
     // seen live here stay split, so the reversed list keeps its anchor.
     val liveMessageTracker = remember(vm) { LiveMessageTracker() }
@@ -1713,10 +1718,14 @@ internal fun HelperTranscript(
                     val msgId = item.messageId.substringBefore('#')
                     // [T-android-usage-capsule-blank-tap-margin] Dismiss-only, exact
                     // bounds (UsageCapsuleRow); revealing is the text's job.
-                    val shown = msgId in revealedUsage
+                    // The last finished reply is shown without a tap, same as
+                    // the main chat. Older replies still need revealedUsage.
+                    val shown = usageCapsuleShown(msgId, lastCompletedUsageId, revealedUsage)
                     UsageCapsuleRow(
                         shown = shown,
-                        onToggle = { vm.toggleUsageCapsule(msgId) },
+                        onToggle = {
+                            if (msgId != lastCompletedUsageId) vm.toggleUsageCapsule(msgId)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 12.dp),
@@ -1726,7 +1735,16 @@ internal fun HelperTranscript(
                             enter = androidx.compose.animation.fadeIn(),
                             exit = androidx.compose.animation.fadeOut(),
                         ) {
-                            UsageCapsule(item.usage, item.completedAt)
+                            UsageCapsule(
+                                item.usage,
+                                item.completedAt,
+                                modelLabel = item.modelLabel,
+                                contextWindow = if (msgId == lastCompletedUsageId) {
+                                    vm.currentModelContextWindow
+                                } else {
+                                    null
+                                },
+                            )
                         }
                     }
                 }

@@ -637,8 +637,9 @@ fun ChatScreen(
     // Callers needing the full history (compact / fork / regenerate / send)
     // continue to read viewModel.messages directly inside the VM.
     val messages by viewModel.uiMessages.collectAsState()
-    // [T-android-usage-capsule-style] Which replies currently show their usage
-    // capsule. Empty by default — it is revealed by tapping the reply's tail.
+    // [T-android-usage-capsule-style] Replies the user has toggled open.
+    // The last finished assistant reply is shown without being in this set
+    // (usageCapsuleShown). Older replies stay hidden until a blank tap.
     val revealedUsageIds by viewModel.revealedUsageIds.collectAsState()
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
@@ -3119,7 +3120,15 @@ fun ChatScreen(
         // assistant text block toggles that message's usage capsule, the way
         // iOS does. Provided here so every text shard in the list picks it up.
         LocalMarkdownBlankTapHandler provides remember(viewModel) {
-            { msgId: String -> viewModel.toggleUsageCapsule(msgId.substringBefore('#')) }
+            { msgId: String ->
+                val id = msgId.substringBefore('#')
+                // The last finished reply is already showing. Toggling it
+                // would only stick the id into revealedUsageIds, so the
+                // capsule would stay up after a newer reply took its place.
+                if (id != lastCompletedAssistantUsageId(viewModel.uiMessages.value)) {
+                    viewModel.toggleUsageCapsule(id)
+                }
+            }
         },
         // [T-414-usage-tap-band] #414: only a blank tap within five lines of
         // text above the capsule reveals it (UsageTapBand). The registry holds
@@ -4688,6 +4697,10 @@ fun ChatScreen(
                 val grayedMap = remember(messages) {
                     messages.associate { it.id to it.isCompactedHistory }
                 }
+                // One scan per list change, not per row. The flat build does
+                // not store this: a split suffix must not decide "last" from
+                // a prefix that cannot see the messages after it.
+                val lastCompletedUsageId = remember(messages) { lastCompletedAssistantUsageId(messages) }
                 fun originalMessageId(id: String): String =
                     id.substringBefore('#')
                 fun FlatChatItem.isCompacted(): Boolean = when (this) {
@@ -5106,7 +5119,9 @@ fun ChatScreen(
                             }
                         }
                         val isNewestItem = item == flatItems.lastOrNull()
-                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems) { originalMessageId(it) in revealedUsageIds }
+                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems) { id ->
+                            usageCapsuleShown(id, lastCompletedUsageId, revealedUsageIds)
+                        }
                         // [PAR-261115-01] Only this row's capsules can give way to the thumbnail.
                         val isLatestToolRow = item.key == latestToolRowKey
                         val growOwner = if (growLiveMessageId == null) null else item.growOwnerMessageId()
@@ -5560,14 +5575,14 @@ fun ChatScreen(
                             }
                             // [T-android-usage-capsule-time] Same composable the
                             // classic renderer uses, so the two paths cannot drift.
-                            // [T-android-usage-capsule-style] Hidden until the
-                            // user taps the blank strip at the end of the reply,
-                            // matching iOS. The item still occupies its slot so
-                            // there is something to tap; only the capsule inside
-                            // it fades in and out.
+                            // [T-android-usage-capsule-style] Older replies stay
+                            // hidden until the user taps the blank strip. The
+                            // last finished reply is shown without that tap.
+                            // The item still occupies its slot either way; only
+                            // the capsule inside it fades in and out.
                             is FlatChatItem.AssistantUsage -> {
                                 val msgId = originalMessageId(item.messageId)
-                                val shown = msgId in revealedUsageIds
+                                val shown = usageCapsuleShown(msgId, lastCompletedUsageId, revealedUsageIds)
                                 // [T-android-usage-capsule-blank-tap-margin]
                                 // Dismiss-only, exact bounds (UsageCapsuleRow):
                                 // hidden, the zero-height row used to catch taps
@@ -5576,7 +5591,13 @@ fun ChatScreen(
                                 // reply's last line, bypassing every rule.
                                 UsageCapsuleRow(
                                     shown = shown,
-                                    onToggle = { viewModel.toggleUsageCapsule(msgId) },
+                                    onToggle = {
+                                        // See the blank-tap handler: dismissing
+                                        // the default footer must not record the
+                                        // id, or it would stay open once a newer
+                                        // reply becomes the last finished one.
+                                        if (msgId != lastCompletedUsageId) viewModel.toggleUsageCapsule(msgId)
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     androidx.compose.animation.AnimatedVisibility(
@@ -5584,7 +5605,16 @@ fun ChatScreen(
                                         enter = androidx.compose.animation.fadeIn(),
                                         exit = androidx.compose.animation.fadeOut(),
                                     ) {
-                                        UsageCapsule(usage = item.usage, completedAt = item.completedAt)
+                                        UsageCapsule(
+                                            usage = item.usage,
+                                            completedAt = item.completedAt,
+                                            modelLabel = item.modelLabel,
+                                            contextWindow = if (msgId == lastCompletedUsageId) {
+                                                viewModel.currentModelContextWindow
+                                            } else {
+                                                null
+                                            },
+                                        )
                                     }
                                 }
                             }
