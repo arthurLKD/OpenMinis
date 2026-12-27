@@ -542,11 +542,18 @@ internal sealed class FlatChatItem {
      * [T-android-usage-capsule-time] Token usage + finish time for a completed
      * assistant turn. Emitted last so the flat path ends a turn exactly the way
      * AssistantMessageView does, keeping the two renderers in step.
+     *
+     * [modelLabel] is this turn's own name (display name, else id). Whether
+     * the row is shown without a tap is NOT stored here: a split flat build
+     * must not depend on later messages, and the last-finished reply can
+     * move as the list grows. [isLastCompletedAssistant] decides that at
+     * render time from the full message list.
      */
     data class AssistantUsage(
         val messageId: String,
         val usage: ChatTokenUsage,
         val completedAt: Long?,
+        val modelLabel: String? = null,
     ) : FlatChatItem() {
         override val key = "usage:$messageId"
         override val contentType = "usage"
@@ -723,6 +730,44 @@ internal fun replyBlankAboveBubbleDp(markdown: String): Float {
 }
 
 private val REPLY_LIST_LINE = Regex("""^([-*+]|\d+[.)])\s""")
+
+/**
+ * Id of the last message that is a finished assistant turn with usage.
+ * That reply shows its capsule without a tap. A still-streaming tail does
+ * not qualify — its [FlatChatItem.AssistantUsage] row is not emitted until
+ * `!isStreaming` — so the footer stays on the previous finished reply until
+ * the stream ends and this one takes the spot. A user message after the
+ * reply does not hide it: the rule is the last message that satisfies the
+ * predicate, not "the last message, if it is an assistant".
+ *
+ * Ids are compared without a `#n` dedupe suffix.
+ */
+internal fun lastCompletedAssistantUsageId(messages: List<ChatMessage>): String? =
+    messages.lastOrNull { it.role == "assistant" && !it.isStreaming && it.tokenUsage != null }
+        ?.id
+        ?.substringBefore('#')
+        ?.takeIf { it.isNotEmpty() }
+
+/** True when [messageId] is the reply [lastCompletedAssistantUsageId] names. */
+internal fun isLastCompletedAssistant(messages: List<ChatMessage>, messageId: String): Boolean {
+    val last = lastCompletedAssistantUsageId(messages) ?: return false
+    return messageId.substringBefore('#') == last
+}
+
+/**
+ * The last finished assistant reply is visible even when it is not in
+ * [revealedIds]. Every other reply still needs a membership in that set.
+ * The set itself is only what the user toggled; this does not add or remove
+ * ids.
+ */
+internal fun usageCapsuleShown(
+    messageId: String,
+    lastCompletedId: String?,
+    revealedIds: Set<String>,
+): Boolean {
+    val id = messageId.substringBefore('#')
+    return id == lastCompletedId || id in revealedIds
+}
 
 internal fun buildFlatChatItems(
     messages: List<ChatMessage>,
@@ -1113,7 +1158,12 @@ internal fun buildFlatChatItems(
         // not finished.
         message.tokenUsage?.let { u ->
             if (!message.isStreaming) {
-                out.add(dedupe(FlatChatItem.AssistantUsage(message.id, u, message.completedAt)))
+                out.add(dedupe(FlatChatItem.AssistantUsage(
+                    message.id,
+                    u,
+                    message.completedAt,
+                    modelLabel = usageModelLabel(message.modelDisplayName, message.modelId),
+                )))
             }
         }
     }
